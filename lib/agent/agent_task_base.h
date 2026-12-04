@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -52,6 +53,13 @@ namespace mistral::agent
     // given error. HTTP 429 uses a longer base delay because the server is
     // explicitly asking us to slow down.
     static std::chrono::seconds retry_delay_for(const api::api_event& evt, int retry_count);
+
+    // Builds the user-facing error message for a stream chunk with
+    // finish_reason "error": prefers the server-provided error detail,
+    // falls back to a truncated raw chunk.
+    static std::string finish_reason_error_message(
+      const std::string& raw_payload, const std::optional<std::string>& server_error
+    );
 
   protected:
     // Virtual methods for customizing behavior

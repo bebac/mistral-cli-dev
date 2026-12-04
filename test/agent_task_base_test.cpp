@@ -324,4 +324,39 @@ namespace mistral::agent::test
 
   TEST_SUITE_END;
 
+  // ===========================================================================
+  // finish_reason_error_message tests
+  // ===========================================================================
+
+  TEST_SUITE_BEGIN("agent_task_base_finish_reason_error_message");
+
+  TEST_CASE("server error detail is preferred over the raw chunk")
+  {
+    auto msg = agent_task_base::finish_reason_error_message("{\"choices\":[...]}", "Internal server error");
+    CHECK(msg == "model stream ended with finish_reason 'error': Internal server error");
+  }
+
+  TEST_CASE("empty server error detail falls back to the raw chunk")
+  {
+    auto msg = agent_task_base::finish_reason_error_message("{\"x\":1}", "");
+    CHECK(msg == "model stream ended with finish_reason 'error' (chunk: {\"x\":1})");
+  }
+
+  TEST_CASE("without server detail the raw chunk is included")
+  {
+    auto msg = agent_task_base::finish_reason_error_message("{\"x\":1}", std::nullopt);
+    CHECK(msg == "model stream ended with finish_reason 'error' (chunk: {\"x\":1})");
+  }
+
+  TEST_CASE("long raw chunks are truncated to 200 chars")
+  {
+    std::string chunk(500, 'a');
+    auto msg = agent_task_base::finish_reason_error_message(chunk, std::nullopt);
+    CHECK(msg.find(std::string(200, 'a')) != std::string::npos);
+    CHECK(msg.find("...)") != std::string::npos);
+    CHECK(msg.size() < 300);
+  }
+
+  TEST_SUITE_END;
+
 } // namespace mistral::agent::test

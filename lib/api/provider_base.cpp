@@ -198,6 +198,25 @@ namespace mistral::api
       result.finish_reason = choice["finish_reason"].get<std::string>();
     }
 
+    // A chunk with finish_reason "error" may carry the failure reason in a
+    // choice-level "error" object (fall back to a top-level one).
+    if (choice.contains("error") && choice["error"].is_object())
+    {
+      const auto& err = choice["error"];
+      if (err.contains("message") && err["message"].is_string())
+      {
+        result.error = err["message"].get<std::string>();
+      }
+    }
+    else if (j.contains("error") && j["error"].is_object())
+    {
+      const auto& err = j["error"];
+      if (err.contains("message") && err["message"].is_string())
+      {
+        result.error = err["message"].get<std::string>();
+      }
+    }
+
     if (!choice.contains("delta"))
     {
       return result;

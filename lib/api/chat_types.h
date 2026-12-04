@@ -31,7 +31,10 @@ namespace mistral::api
     // Each block can be "thinking" or "text" type.
     std::vector<message_content> content;
     std::optional<std::vector<tool_call>> tool_calls; // Incremental tool calls
-    std::string finish_reason;                        // "stop", "tool_calls", or empty
+    std::string finish_reason;                        // "stop", "tool_calls", "error", or empty
+    // Server-provided error detail when finish_reason == "error"
+    // (choices[0].error.message in the chunk), if present.
+    std::optional<std::string> error;
   };
 
   // Parse a non-streaming response into message content + tool calls.

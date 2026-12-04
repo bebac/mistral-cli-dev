@@ -4,6 +4,7 @@
 #include "mcp/mcp_manager.h"
 #include "tools/exec_tools.h"
 #include "tools/process_tools.h"
+#include "trace/trace.h"
 
 #include <algorithm>
 #include <atomic>
@@ -163,7 +164,9 @@ namespace mistral::agent
       std::vector<api::tool_call> accumulated_tool_calls;
       bool cancelled = false;
       bool retry = false;
+      bool stream_error = false;
       std::string retry_error;
+      std::string stream_error_msg;
       std::optional<api::api_event> retry_evt;
 
       while (true)
@@ -246,8 +249,30 @@ namespace mistral::agent
           }
           else if (delta.finish_reason == "error")
           {
-            agent_loop_on_error("got finish_reason 'error'");
-            // TODO - Should this end the loop?
+            // The server aborted generation mid-stream. The chunk may
+            // carry a choices[0].error object with the reason — surface
+            // it instead of a bare "got finish_reason 'error'", and keep
+            // the raw chunk in the trace log for diagnosis. This ends
+            // the turn: the stream is finished, so there is nothing more
+            // to consume.
+            trace::logger::instance().trace(
+              trace::category::parse, "stream finish_reason 'error' chunk: {}", evt->payload
+            );
+            stream_error = true;
+            stream_error_msg = finish_reason_error_message(evt->payload, delta.error);
+            // Retry only when nothing was streamed yet: partial content
+            // has already been rendered, so re-sending the request would
+            // duplicate it in the UI.
+            if (accumulated_content.empty() && accumulated_tool_calls.empty())
+            {
+              retry_evt = api::api_event{api::event_type::error, stream_error_msg};
+              if (retry_count < max_retries_for(*retry_evt))
+              {
+                retry_error = stream_error_msg;
+                retry = true;
+              }
+            }
+            break;
           }
           else if (!delta.finish_reason.empty())
           {
@@ -281,6 +306,20 @@ namespace mistral::agent
       if (cancelled)
       {
         agent_loop_on_cancelled();
+      }
+      else if (stream_error)
+      {
+        // finish_reason 'error': report the detailed error and end the
+        // turn. Keep any partial content in the history (it was already
+        // rendered), but don't execute tool calls or treat this as a
+        // normal final answer.
+        agent_loop_on_error(stream_error_msg);
+        if (!accumulated_content.empty())
+        {
+          chat_.add_assistant_message(accumulated_content);
+        }
+        agent_loop_on_completed(accumulated_content);
+        final_answer = true;
       }
       else if (!accumulated_tool_calls.empty())
       {
@@ -727,6 +766,32 @@ namespace mistral::agent
     auto res = co_await execute_tool(tc);
     chat_.add_tool_result(tc.function.name, tc.id, res);
     co_return res;
+  }
+
+  std::string agent_task_base::finish_reason_error_message(
+    const std::string& raw_payload, const std::optional<std::string>& server_error
+  )
+  {
+    std::string msg = "model stream ended with finish_reason 'error'";
+    if (server_error && !server_error->empty())
+    {
+      msg += ": " + *server_error;
+    }
+    else
+    {
+      // No structured error in the chunk — include a truncated raw chunk
+      // so the failure is still diagnosable from the UI/log.
+      constexpr std::size_t k_max_chunk = 200;
+      if (raw_payload.size() > k_max_chunk)
+      {
+        msg += " (chunk: " + raw_payload.substr(0, k_max_chunk) + "...)";
+      }
+      else
+      {
+        msg += " (chunk: " + raw_payload + ")";
+      }
+    }
+    return msg;
   }
 
   bool agent_task_base::is_retryable_error(const api::api_event& evt)
