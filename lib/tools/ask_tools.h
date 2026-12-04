@@ -37,9 +37,10 @@ namespace mistral::tools
     void set_prompt_handler(prompt_handler_fn handler);
 
     // Ask the human a question. Blocks until answered.
-    //   question       - the decision that needs a human answer
+    //   question       - the single decision that needs a human answer
     //   context        - what was discovered that forces the decision
-    //   options        - viable options, one per entry
+    //   options        - the complete list of mutually exclusive choices
+    //                    for the question, one short entry per option
     //   recommendation - the agent's recommended option and why
     dripcore::awaitable<json> ask_user(
       std::string question,
@@ -58,10 +59,19 @@ namespace mistral::tools
       const std::string& recommendation
     );
 
-    // If the answer is a bare integer in [1, options.size()], return the
-    // corresponding option text (options are rendered 1-based). Otherwise
-    // return nullopt.
+    // If the answer starts with an integer in [1, options.size()] - either
+    // the bare number ("2") or the number followed by a delimiter and free
+    // text ("3, I think", "1. With a note") - return the corresponding
+    // option text (options are rendered 1-based). Otherwise return
+    // nullopt.
     static std::optional<std::string> match_option(const std::string& answer, const std::vector<std::string>& options);
+
+    // Heuristic guard against a wall-of-text options list: returns a note
+    // for the tool result when an option looks like it embeds several
+    // choices (numbered sub-list, "alternative:" clause, newline, or
+    // excessive length) instead of being one short choice. Otherwise
+    // returns nullopt.
+    static std::optional<std::string> options_hint(const std::vector<std::string>& options);
 
     prompt_handler_fn prompt_handler_;
   };

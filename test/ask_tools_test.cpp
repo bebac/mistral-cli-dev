@@ -7,6 +7,7 @@
 #include <dripcore/task.h>
 
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -296,4 +297,86 @@ TEST_CASE("ask_tools: prompt omits empty context, options and recommendation")
   CHECK(captured_prompt.find("Options:") == std::string::npos);
   CHECK(captured_prompt.find("Recommendation:") == std::string::npos);
   CHECK(captured_prompt.find("Reply with the option number") == std::string::npos);
+}
+
+TEST_CASE("ask_tools: leading number with trailing text resolves to matched_option")
+{
+  mistral::tools::ask_tools tools;
+
+  tools.set_prompt_handler([](const std::string&) -> dripcore::awaitable<std::string> {
+    co_return std::string("3, I think, but nothing in stone");
+  });
+  auto r = run_async_task_op([&]() { return tools.ask_user("Pick", "", {"a", "b", "c"}, ""); });
+  CHECK(r["status"] == "answered");
+  CHECK(r["matched_option"] == "c");
+
+  tools.set_prompt_handler(
+    [](const std::string&) -> dripcore::awaitable<std::string> { co_return std::string("1. With a note"); }
+  );
+  auto r2 = run_async_task_op([&]() { return tools.ask_user("Pick", "", {"a", "b", "c"}, ""); });
+  CHECK(r2["matched_option"] == "a");
+
+  // Digits glued to letters are not an option reference.
+  tools.set_prompt_handler(
+    [](const std::string&) -> dripcore::awaitable<std::string> { co_return std::string("2nd choice"); }
+  );
+  auto r3 = run_async_task_op([&]() { return tools.ask_user("Pick", "", {"a", "b", "c"}, ""); });
+  CHECK(r3["matched_option"].is_null());
+}
+
+TEST_CASE("ask_tools: malformed options add a note to the tool result")
+{
+  mistral::tools::ask_tools tools;
+  tools.set_prompt_handler(
+    [](const std::string&) -> dripcore::awaitable<std::string> { co_return std::string("1"); }
+  );
+
+  // Numbered sub-list embedded in one option.
+  auto r = run_async_task_op(
+    [&]() { return tools.ask_user("Which way on each?", "", {"1) foo. 2) bar. 3) baz", "something else"}, ""); }
+  );
+  CHECK(r["status"] == "answered");
+  CHECK(r.contains("note"));
+
+  // Over-long option (wall of text).
+  const std::string long_opt(400, 'x');
+  auto r2 = run_async_task_op([&]() { return tools.ask_user("Pick", "", {long_opt}, ""); });
+  CHECK(r2.contains("note"));
+
+  // Inline "Alternative:" clause.
+  auto r3 = run_async_task_op([&]() { return tools.ask_user("Pick", "", {"Do X. Alternative: do Y"}, ""); });
+  CHECK(r3.contains("note"));
+
+  // Clean short options: no note.
+  auto r4 = run_async_task_op([&]() { return tools.ask_user("Pick", "", {"short a", "short b"}, "short a"); });
+  CHECK(r4["status"] == "answered");
+  CHECK(!r4.contains("note"));
+}
+
+TEST_CASE("ask_tools: long options are word-wrapped in the prompt")
+{
+  mistral::tools::ask_tools tools;
+  std::string captured_prompt;
+  tools.set_prompt_handler([&](const std::string& prompt) -> dripcore::awaitable<std::string> {
+    captured_prompt = prompt;
+    co_return std::string("1");
+  });
+
+  std::string words_opt;
+  for (int i = 0; i < 40; ++i)
+  {
+    words_opt += "word" + std::to_string(i) + " ";
+  }
+  auto r = run_async_task_op([&]() { return tools.ask_user("Pick one", "", {words_opt, "b"}, ""); });
+  CHECK(r["status"] == "answered");
+
+  // Every rendered line fits the wrap width, and continuation lines are
+  // indented under the option text.
+  std::istringstream lines(captured_prompt);
+  std::string line;
+  while (std::getline(lines, line))
+  {
+    CHECK(line.size() <= 100);
+  }
+  CHECK(captured_prompt.find("\n      word") != std::string::npos);
 }

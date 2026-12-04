@@ -1219,27 +1219,36 @@ namespace mistral::agent
       "Ask the human a question when you reach a decision point that changes "
       "the direction of the work - an unforeseen design choice, conflicting "
       "requirements, or a trade-off you cannot resolve from the codebase or "
-      "conversation. The agent pauses until the human answers; the answer is "
+      "conversation. The tool blocks until the human answers; the answer is "
       "returned as the tool result. Only ask when the decision genuinely "
-      "changes direction: batch related questions into one call, include a "
-      "recommendation so the human can confirm with a short reply, and never "
-      "ask for things you can decide yourself. Do not use this for status "
-      "updates or progress reports. The result contains the human's raw "
-      "answer; when the answer is a bare option number, matched_option "
-      "holds the resolved option text - prefer matched_option over "
-      "interpreting the raw answer.",
+      "changes direction - never for status updates or progress reports, and "
+      "never for things you can decide yourself. Ask ONE decision per call: "
+      "if several independent decisions are pending, make separate ask_user "
+      "calls, one per decision. The result contains the human's raw answer; "
+      "when the answer starts with an option number, matched_option holds "
+      "the resolved option text - prefer matched_option over interpreting "
+      "the raw answer.",
       &ask_tools,
       &mistral::tools::ask_tools::ask_user,
-      arg("question", "The decision that needs a human answer, phrased as a clear question"),
+      arg(
+        "question",
+        "The single decision that needs a human answer, phrased as one clear question. "
+        "One decision per call - do not bundle several questions into one"
+      ),
       arg("context", "What you discovered that forces this decision (1-3 sentences)", std::string("")),
       arg(
         "options",
-        "The viable options, one per entry, each with a short label and its trade-off",
+        "The complete list of mutually exclusive choices for the question: one short, "
+        "self-contained entry per option (a label plus its trade-off). Keep each entry "
+        "to one line so the human can answer by number - never embed multiple questions, "
+        "numbered sub-lists, or 'alternative:' text inside an option; put separate "
+        "decisions in separate ask_user calls",
         std::vector<std::string>{}
       ),
       arg(
         "recommendation",
-        "Your recommended option and why. Lets the human confirm with a one-word reply",
+        "Your recommended option (refer to it by number/label) and why, in a few sentences. "
+        "Lets the human confirm with a short reply",
         std::string("")
       )
     );
@@ -1711,7 +1720,12 @@ namespace mistral::agent
                 "trade-off you cannot resolve from the codebase or conversation "
                 "— ask instead of guessing or silently picking a default. The "
                 "tool blocks until the human answers; the answer returns as the "
-                "tool result. See the tool description for when and how to ask.";
+                "tool result. Ask one decision per call: `options` is the "
+                "complete list of mutually exclusive choices for that one "
+                "question — short, self-contained entries the human can answer "
+                "by number. Never embed several questions or alternatives inside "
+                "a single option; if several decisions are pending, ask them as "
+                "separate `ask_user` calls. See the tool description for details.";
     }
     return prompt;
   }
