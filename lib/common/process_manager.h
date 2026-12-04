@@ -129,6 +129,14 @@ namespace mistral::common
     // (exited=true) so its final output remains readable via read().
     bool kill(const std::string& id);
 
+    // Kill (when still running) and erase the session entirely,
+    // freeing its id for reuse. Unlike kill(), which keeps the exited
+    // session listed, remove() drops it from list()/read()/find().
+    // The session's pump task notices the removal on its next
+    // iteration and exits. Like every other method, must run on the
+    // dripcore scheduler thread.
+    bool remove(const std::string& id);
+
     // Kill every session without blocking. Registered on the shutdown
     // signal; also the destructor's backstop.
     void kill_all();

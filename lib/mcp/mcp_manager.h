@@ -2,6 +2,7 @@
 #define MISTRAL_MCP_MANAGER_H
 
 #include "agent/agent_config.h"
+#include "common/process_manager.h"
 #include "mcp/mcp_client_interface.h"
 
 #include <dripcore/awaitable.h>
@@ -40,6 +41,24 @@ namespace mistral::mcp
   //       }
   //     }
   //
+  // An HTTP server whose dependency is a local dev server can add
+  // "process_name" (and optional "cwd") to the preflight: start_command
+  // then runs as a tracked process_manager session under that id
+  // (process_list / process_read / process_kill can see it, killed on
+  // shutdown) instead of detached:
+  //
+  //     "mcpServers": {
+  //       "storybook": {
+  //         "url": "http://127.0.0.1:6006/mcp",
+  //         "preflight": {
+  //           "check_url": "http://127.0.0.1:6006",
+  //           "start_command": ["npm", "run", "storybook"],
+  //           "cwd": "examples/vue-storybook",
+  //           "process_name": "storybook"
+  //         }
+  //       }
+  //     }
+  //
   // An entry with "enabled": false is dropped when the config is loaded —
   // equivalent to the entry not being present (no auto-connect, not
   // listed by /mcp, template feature flags like xerj_enabled stay false).
@@ -56,6 +75,15 @@ namespace mistral::mcp
     // Configure from the "mcpServers" config section.
     // Replaces any previous configuration.
     void configure(const std::map<std::string, agent::mcp_server_config>& servers);
+
+    // Wire the agent's process manager so a preflight start_command
+    // with mcp_server_config::process_name can run as a tracked
+    // session. Called once by agent_system after the manager is
+    // created; nullptr restores detached spawning.
+    void set_process_manager(common::process_manager* pm)
+    {
+      process_manager_ = pm;
+    }
 
     // Connect one configured server: run preflight (if any), MCP
     // initialize handshake, tools/list, register tools into the
@@ -144,6 +172,12 @@ namespace mistral::mcp
     // HTTP GET to check if a URL is reachable. Returns true on 2xx.
     dripcore::awaitable<bool> http_check(const std::string& url);
 
+    // Start cfg.start_command as a tracked process_manager session
+    // named cfg.process_name: reuses a running session with that id
+    // (e.g. the agent started it via process_start), replaces an
+    // exited one. Requires process_manager_ != nullptr.
+    common::process_start_result start_tracked(const agent::mcp_server_config& cfg);
+
     // Spawn a detached process (start_command). Returns the pid or -1.
     pid_t spawn_detached(const std::vector<std::string>& command);
 
@@ -160,6 +194,9 @@ namespace mistral::mcp
     std::string instructions_;
     uint64_t registry_version_ = 0;
     bool auto_connect_finished_ = false;
+    // Set by agent_system; when null, preflight start_command falls
+    // back to spawn_detached().
+    common::process_manager* process_manager_ = nullptr;
   };
 
 } // namespace mistral::mcp

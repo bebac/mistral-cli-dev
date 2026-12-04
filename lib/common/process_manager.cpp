@@ -333,6 +333,23 @@ namespace mistral::common
     return true;
   }
 
+  bool process_manager::remove(const std::string& id)
+  {
+    auto it = sessions_.find(id);
+    if (it == sessions_.end())
+    {
+      return false;
+    }
+    // kill() is safe on an already-exited child (it just reaps again).
+    // Erasing is safe because the pump task only touches the session
+    // between co_await points, and remove() runs on the same
+    // scheduler thread: the pump's next find() returns nullptr and it
+    // exits.
+    it->second->sub.kill();
+    sessions_.erase(it);
+    return true;
+  }
+
   void process_manager::kill_all()
   {
     for (auto& [id, s] : sessions_)

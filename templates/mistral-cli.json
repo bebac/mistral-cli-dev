@@ -104,7 +104,12 @@
     },
     "storybook": {
       "enabled": false,
-      "url": "http://127.0.0.1:6006/mcp"
+      "url": "http://127.0.0.1:6006/mcp",
+      "preflight": {
+        "check_url": "http://127.0.0.1:6006",
+        "start_command": ["npm", "run", "storybook"],
+        "process_name": "storybook"
+      }
     },
     "compiler-explorer": {
       "enabled": false,

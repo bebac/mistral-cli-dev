@@ -14,6 +14,31 @@ implements against.
 - Endpoint used in exploration: `http://127.0.0.1:6006/mcp`
   (plain HTTP/1.1 - see "Transport implications" below).
 
+## Starting the dev server (preflight)
+
+The `storybook` entry in `mistral-cli.json` can carry a `preflight`
+block that launches the dev server when it is not answering yet:
+
+```json
+"storybook": {
+  "url": "http://127.0.0.1:6006/mcp",
+  "preflight": {
+    "check_url": "http://127.0.0.1:6006",
+    "start_command": ["npm", "run", "storybook"],
+    "cwd": "examples/vue-storybook",
+    "process_name": "storybook"
+  }
+}
+```
+
+With `"process_name": "storybook"` the dev server runs as a tracked
+background process: it shows up in `process_list`, its output is
+readable via `process_read`, and `process_kill storybook` stops it. If
+a session with that id is already running (e.g. the agent started it
+via `process_start`), the preflight reuses it instead of spawning a
+second copy. Without `process_name` the process would be spawned
+detached and invisible to the `process_*` tools.
+
 ## Transport: MCP Streamable HTTP
 
 - Client POSTs JSON-RPC 2.0 messages to the endpoint with headers:

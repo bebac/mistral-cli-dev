@@ -2,6 +2,7 @@
 
 #include "agent/agent_system.h"
 #include "common/executable_finder.h"
+#include "common/process_manager.h"
 #include "mcp/mcp_client.h"
 #include "mcp/mcp_stdio_client.h"
 #include "mcp/mcp_tool.h"
@@ -214,6 +215,38 @@ namespace mistral::mcp
     }
     ::close(fd);
     co_return n > 0;
+  }
+
+  common::process_start_result mcp_manager::start_tracked(const agent::mcp_server_config& cfg)
+  {
+    common::process_start_result result;
+    if (cfg.start_command.empty())
+    {
+      result.error = "preflight start_command is empty";
+      return result;
+    }
+
+    // A running session with this id (e.g. the agent started it via
+    // process_start while it was still booting) is reused, not
+    // duplicated — run_preflight just waits for check_url below.
+    int exit_code = 0;
+    if (process_manager_->exited(cfg.process_name, exit_code))
+    {
+      // The previous session has exited: free the id so start() can
+      // reuse it (kill() alone would keep it listed forever).
+      process_manager_->remove(cfg.process_name);
+    }
+    else if (const auto* s = process_manager_->find(cfg.process_name))
+    {
+      result.id = cfg.process_name;
+      result.pid = s->sub.pid();
+      return result;
+    }
+
+    std::vector<std::string> args(cfg.start_command.begin() + 1, cfg.start_command.end());
+    return process_manager_->start(
+      cfg.start_command[0], args, expand_tilde(cfg.start_cwd), {}, cfg.process_name
+    );
   }
 
   pid_t mcp_manager::spawn_detached(const std::vector<std::string>& command)
@@ -490,7 +523,10 @@ namespace mistral::mcp
       co_return "";
     }
 
-    // 2. Not running: spawn start_command as a detached process.
+    // 2. Not running: spawn start_command. With process_name set (and
+    //    a process manager wired), start it as a tracked session that
+    //    process_list/process_read/process_kill can see; otherwise
+    //    spawn it detached.
     if (cfg.start_command.empty())
     {
       co_return std::format(
@@ -500,10 +536,23 @@ namespace mistral::mcp
       );
     }
 
-    pid_t pid = spawn_detached(cfg.start_command);
-    if (pid < 0)
+    pid_t pid = -1;
+    if (!cfg.process_name.empty() && process_manager_ != nullptr)
     {
-      co_return "preflight start_command failed to spawn";
+      auto started = start_tracked(cfg);
+      if (!started.ok())
+      {
+        co_return std::format("preflight start_command failed: {}", started.error);
+      }
+      pid = started.pid;
+    }
+    else
+    {
+      pid = spawn_detached(cfg.start_command);
+      if (pid < 0)
+      {
+        co_return "preflight start_command failed to spawn";
+      }
     }
 
     // 3. Wait for check_url to become reachable (up to 15 seconds).
@@ -601,6 +650,10 @@ namespace mistral::mcp
       json result = json{
         {"server", name}, {"connected", true}, {"tools", registered}, {"instructions_chars", st.instructions.size()}
       };
+      if (!st.config.process_name.empty())
+      {
+        result["process_session"] = st.config.process_name;
+      }
       if (!st.warning.empty())
       {
         result["warning"] = st.warning;
@@ -613,6 +666,10 @@ namespace mistral::mcp
       st.error = e.what();
       st.client.reset();
       json result = json{{"server", name}, {"connected", false}, {"error", st.error}};
+      if (!st.config.process_name.empty())
+      {
+        result["process_session"] = st.config.process_name;
+      }
       if (!st.warning.empty())
       {
         result["warning"] = st.warning;

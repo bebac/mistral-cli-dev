@@ -577,3 +577,86 @@ TEST_CASE("process_tools: process_write with write_timeout_seconds completes aga
 
   mgr.kill_all();
 }
+
+namespace
+{
+  // Runs a scenario directly against a process_manager (the pump task
+  // needs a scheduler thread, same as run_scenario above).
+  class pm_scenario_task : public dripcore::task
+  {
+  public:
+    pm_scenario_task(
+      mistral::common::process_manager& mgr,
+      std::function<dripcore::awaitable<void>(mistral::common::process_manager&)> fn
+    )
+      : mgr_(mgr), fn_(std::move(fn))
+    {
+    }
+
+  protected:
+    dripcore::awaitable<> body() override
+    {
+      co_await fn_(mgr_);
+      co_return;
+    }
+
+  private:
+    mistral::common::process_manager& mgr_;
+    std::function<dripcore::awaitable<void>(mistral::common::process_manager&)> fn_;
+  };
+
+  void run_pm_scenario(
+    mistral::common::process_manager& mgr,
+    std::function<dripcore::awaitable<void>(mistral::common::process_manager&)> fn
+  )
+  {
+    dripcore::scheduler scheduler;
+    scheduler.spawn<pm_scenario_task>(mgr, std::move(fn));
+    scheduler.run();
+  }
+} // namespace
+
+TEST_CASE("process_manager: remove() kills a running session and frees its id")
+{
+  using namespace mistral::tools;
+  ::signal(SIGPIPE, SIG_IGN);
+
+  process_manager mgr;
+
+  pid_t first_pid = -1;
+  bool removed_unknown = true;
+  run_pm_scenario(mgr, [&](process_manager& m) -> dripcore::awaitable<void> {
+    removed_unknown = m.remove("no-such-session");
+
+    auto res = m.start("sleep", {"30"}, "", {}, "victim");
+    CHECK(res.ok());
+    if (!res.ok())
+    {
+      co_return;
+    }
+    first_pid = res.pid;
+    CHECK(m.find("victim") != nullptr);
+    CHECK(m.list().size() == 1);
+    CHECK(m.list()[0].running);
+
+    // remove() kills the running child and erases the session.
+    CHECK(m.remove("victim"));
+    CHECK(m.find("victim") == nullptr);
+    CHECK(m.list().empty());
+    CHECK(m.read("victim", 0, 1024).found == false);
+
+    // The id is free again: a new session can reuse it.
+    auto res2 = m.start("sleep", {"30"}, "", {}, "victim");
+    CHECK(res2.ok());
+    if (res2.ok())
+    {
+      CHECK(res2.pid != first_pid);
+      CHECK(m.remove("victim"));
+    }
+    co_return;
+  });
+
+  CHECK(removed_unknown == false);
+  CHECK(mgr.session_count() == 0);
+  mgr.kill_all();
+}

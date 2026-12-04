@@ -48,8 +48,15 @@ namespace mistral::mcp
 
       if (r.value("connected", false))
       {
+        // A preflight with process_name started a tracked background
+        // process (visible to process_list) — mention its session id.
+        std::string extra;
+        if (r.contains("process_session"))
+        {
+          extra = std::format(" (process '{}')", r["process_session"].get<std::string>());
+        }
         std::cerr << std::format(
-                       "[mcp] connected '{}': {} tools registered\n", server, r["tools"].get<size_t>()
+                       "[mcp] connected '{}': {} tools registered{}\n", server, r["tools"].get<size_t>(), extra
                      )
                   << std::flush;
       }

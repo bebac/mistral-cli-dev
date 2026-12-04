@@ -140,8 +140,22 @@ namespace mistral::agent
   //   }
   //
   // Preflight flow: HTTP GET check_url; if it fails, spawn
-  // start_command as a detached process, poll check_url until it
-  // responds (or timeout), then run post_start_command.
+  // start_command, poll check_url until it responds (or timeout),
+  // then run post_start_command. Without "process_name" the process
+  // is spawned detached (invisible to the process_* tools); with it,
+  // the process runs as a tracked process_manager session under that
+  // id (visible to process_list/process_read/process_kill, killed on
+  // shutdown). "cwd" is the optional working directory of
+  // start_command. Typical use is an HTTP server backed by a local
+  // dev server:
+  //
+  //   { "url": "http://127.0.0.1:6006/mcp",
+  //     "preflight": {
+  //       "check_url": "http://127.0.0.1:6006",
+  //       "start_command": ["npm", "run", "storybook"],
+  //       "cwd": "examples/vue-storybook",
+  //       "process_name": "storybook"
+  //     } }
   //
   // An entry with "enabled": false is dropped when the config is loaded,
   // equivalent to the entry not being present (no auto-connect, not
@@ -160,6 +174,15 @@ namespace mistral::agent
     std::string check_url;
     std::vector<std::string> start_command;
     std::vector<std::string> post_start_command;
+    // When non-empty, start_command runs as a tracked process_manager
+    // session under this id instead of detached: visible to
+    // process_list/process_read/process_kill, killed on shutdown. A
+    // session with this id that is already running is reused, not
+    // duplicated. Requires check_url.
+    std::string process_name;
+    // Optional working directory for start_command (e.g. the
+    // storybook project dir); empty = inherit the CLI's cwd.
+    std::string start_cwd;
 
     // Auto-connect on startup (default false). When true, the MCP
     // manager connects this server automatically when the scheduler

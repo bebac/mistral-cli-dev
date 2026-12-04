@@ -322,6 +322,32 @@ TEST_CASE_FIXTURE(AgentSystemTestFixture, "load_config_from_file: mcpServers ena
   CHECK(servers.at("shorthand").url == "http://localhost:2/mcp");
 }
 
+TEST_CASE_FIXTURE(AgentSystemTestFixture, "load_config_from_file: mcpServers preflight process_name and cwd")
+{
+  nlohmann::json config = {
+    {"mcpServers",
+     {{"storybook",
+       {{"url", "http://127.0.0.1:6006/mcp"},
+        {"preflight",
+         {{"check_url", "http://127.0.0.1:6006"},
+          {"start_command", nlohmann::json::array({"npm", "run", "storybook"})},
+          {"cwd", "examples/vue-storybook"},
+          {"process_name", "storybook"},
+          {"post_start_command", nlohmann::json::array({"true"})}}}}}}}};
+
+  create_config_file(config);
+  auto& system = mistral::agent::agent_system::instance();
+  system.initialize(config_file, base_dir, tasks_dir);
+
+  const auto& cfg = system.get_config().mcp_servers.at("storybook");
+  CHECK(cfg.url == "http://127.0.0.1:6006/mcp");
+  CHECK(cfg.check_url == "http://127.0.0.1:6006");
+  CHECK(cfg.start_command == std::vector<std::string>({"npm", "run", "storybook"}));
+  CHECK(cfg.start_cwd == "examples/vue-storybook");
+  CHECK(cfg.process_name == "storybook");
+  CHECK(cfg.post_start_command == std::vector<std::string>({"true"}));
+}
+
 TEST_CASE_FIXTURE(AgentSystemTestFixture, "global_tools: exec tool is registered")
 {
   using namespace mistral::agent;

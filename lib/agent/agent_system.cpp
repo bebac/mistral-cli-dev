@@ -528,7 +528,8 @@ namespace mistral::agent
     //   "<name>": "<url>"                          (HTTP, shorthand)
     //   "<name>": { "url": "..." }                 (HTTP)
     //   "<name>": { "command": "...", "args": [...], "env": {...} }  (stdio)
-    // Optional "preflight": { "check_url", "start_command", "post_start_command" }
+    // Optional "preflight": { "check_url", "start_command", "post_start_command",
+    //                          "process_name", "cwd" }
     // Optional "enabled": false drops the entry entirely — equivalent to
     // it not being present: no auto-connect, not listed by /mcp, and
     // template feature flags (e.g. xerj_enabled) stay false.
@@ -592,6 +593,10 @@ namespace mistral::agent
                 if (c.is_string())
                   cfg.post_start_command.push_back(c.get<std::string>());
             }
+            if (pf.contains("process_name") && pf["process_name"].is_string())
+              cfg.process_name = pf["process_name"].get<std::string>();
+            if (pf.contains("cwd") && pf["cwd"].is_string())
+              cfg.start_cwd = pf["cwd"].get<std::string>();
           }
           if (server_json.contains("auto_connect") && server_json["auto_connect"].is_boolean())
           {
@@ -644,6 +649,9 @@ namespace mistral::agent
     research_tools_ = std::make_unique<mistral::tools::research_tools>();
     ask_tools_ = std::make_unique<mistral::tools::ask_tools>();
     process_manager_ = std::make_unique<mistral::common::process_manager>();
+    // MCP preflight can launch start_command as a tracked session (see
+    // mcp_server_config::process_name) through this manager.
+    mcp::mcp_manager::instance().set_process_manager(process_manager_.get());
     process_tools_ = std::make_unique<mistral::tools::process_tools>(*process_manager_);
   }
 
