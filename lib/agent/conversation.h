@@ -17,9 +17,7 @@ namespace mistral::agent
   class conversation
   {
   public:
-    explicit conversation(size_t max_history = 0) : max_history_(max_history)
-    {
-    }
+    conversation() = default;
 
     void add_user_message(const std::string& content)
     {
@@ -81,52 +79,6 @@ namespace mistral::agent
     const std::vector<api::message>& messages() const
     {
       return messages_;
-    }
-
-    void ensure_window_size()
-    {
-      if (max_history_ == 0 || messages_.size() <= max_history_)
-        return;
-
-      // Keep system message (if any) + max_history_ conversation messages.
-      size_t system_offset = 0;
-
-      if (!messages_.empty() && messages_.front().role == "system")
-      {
-        system_offset = 1;
-      }
-
-      if (messages_[system_offset].role != "user")
-      {
-        // TODO. First message after the system message (if present) must
-        // always be a user message. Not sure extaclty how to handle this.
-        // It should probably be an assertion or an exception as it would
-        // be a violation of the chat alteration and means that our
-        // mistral-cli logic is incorrect.
-        return;
-      }
-
-      while (messages_.size() > system_offset + max_history_)
-      {
-        auto first_to_remove = messages_.begin() + system_offset;
-
-        // Find the next user message. We want to remove complete turns
-        // (user + assistant [+ tool results]) to preserve alternation.
-        auto next_user_message = std::find_if(first_to_remove + 1, messages_.end(), [](const api::message& msg) {
-          return msg.role == "user";
-        });
-
-        if (next_user_message == messages_.end())
-        {
-          // We cannot remove the active turn.
-          return;
-        }
-        else
-        {
-          // Remove messages up to the next user message (exclusive).
-          messages_.erase(first_to_remove, next_user_message);
-        }
-      }
     }
 
     // Number of complete turns (user-initiated message groups) in the
@@ -350,7 +302,6 @@ namespace mistral::agent
     }
 
     std::vector<api::message> messages_;
-    size_t max_history_;
   };
 
 } // namespace mistral::agent
