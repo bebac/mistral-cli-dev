@@ -221,7 +221,17 @@ namespace mistral::net
         std::cerr << "[http] Failed to enable SO_NOSIGPIPE" << std::endl;
       }
 #else
-      // TODO
+      // Linux has no SO_NOSIGPIPE, and MSG_NOSIGNAL is a per-send() flag
+      // that OpenSSL's default socket BIO cannot pass (SSL_write() ends
+      // up in a plain write()). SIGPIPE is therefore ignored process-wide
+      // at every entry point (src/main.cpp, src/tui_main.cpp,
+      // src/mcp_connect_sim.cpp, test/doctest_main.cpp); writing to a
+      // peer that has gone away then returns EPIPE, which
+      // ssl_handle::map_error_to_errno() preserves for SSL_ERROR_SYSCALL
+      // and http_write_task treats as connection_closed.
+      //
+      // Do not call signal() here: this runs per connection, and the
+      // signal disposition is process-global state.
 #endif
     }
   } // namespace

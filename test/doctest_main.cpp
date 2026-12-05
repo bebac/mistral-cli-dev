@@ -3,10 +3,16 @@
 
 #include <unistd.h>
 
+#include <csignal>
 #include <string>
 
 int main(int argc, char** argv)
 {
+  // Ignore SIGPIPE, like every CLI entry point does: a test that writes
+  // to a socket or pipe whose peer has already gone away would otherwise
+  // kill the whole test process instead of failing one test case.
+  std::signal(SIGPIPE, SIG_IGN);
+
   // Save the original stdout fd before any PTY test redirects fd 1.
   // cpptui writes via std::cout (fd 1), which PTY tests redirect to the
   // pseudo-terminal slave.  doctest also writes via std::cout by default,
