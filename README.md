@@ -285,10 +285,13 @@ The TUI paints every cell of its grid, but the terminal still draws the area
 around it — window padding, and any cell outside the painted grid — with the
 profile's own background, which shows up as a border in the wrong colour when
 the profile and the theme disagree (a dark terminal running the `light` theme,
-for example). To avoid that, the TUI sets the terminal's default background and
-foreground to the theme's colours with OSC 11/10 for as long as it runs, and
-restores the profile's colours on exit. Terminals that ignore OSC 11/10 are
-unaffected; `--no-terminal-bg` turns the behaviour off.
+for example). To avoid that, the TUI asks the terminal for its default
+background and foreground (OSC 11;? / OSC 10;?) and, if it answers, sets them to
+the theme's colours with OSC 11/10 for as long as it runs. On exit it puts the
+reported colours back — the reset sequences (OSC 111/110) are not used because
+far fewer terminals implement them than implement OSC 10/11, which is why the
+tint used to survive exit. Terminals that answer neither query are left alone;
+`--no-terminal-bg` turns the behaviour off.
 
 - **Enter** inserts a newline; **Alt+Enter** — or **Enter** on an empty
   last line (double-Enter) — sends the message.

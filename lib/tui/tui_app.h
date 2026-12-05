@@ -95,26 +95,51 @@ namespace mistral::tui
     // outside the painted region - with the profile's default background. When
     // the profile and the theme disagree (a dark terminal running the light
     // theme, say) that area shows up as a border in the wrong colour.
+    //
+    // The terminal's current defaults are queried first and put back on exit:
+    // OSC 110/111 (reset to the profile's colours) are far less widely
+    // implemented than OSC 10/11 (set them), so a terminal that honours the
+    // tint often ignores the reset and stays tinted. Only the halves the
+    // terminal reported are changed - a colour we cannot put back is not worth
+    // setting, and a terminal that answers neither query is left alone.
     void apply_terminal_colors()
     {
       if (!cfg_.tint_terminal || terminal_colors_applied_)
         return;
 
+      const auto original = query_default_colors();
+      if (original.background.is_default && original.foreground.is_default)
+        return;
+
       const auto& theme = cpptui::Theme::current();
-      std::cout << osc_set_default_background(theme.background)
-                << osc_set_default_foreground(theme.foreground);
+      std::string sequence;
+
+      if (!original.background.is_default)
+      {
+        original_background_ = original.background;
+        sequence += osc_set_default_background(theme.background);
+      }
+
+      if (!original.foreground.is_default)
+      {
+        original_foreground_ = original.foreground;
+        sequence += osc_set_default_foreground(theme.foreground);
+      }
+
+      std::cout << sequence;
       std::cout.flush();
       terminal_colors_applied_ = true;
     }
 
-    // Put the terminal profile's own default colours back. Safe to call more
-    // than once, and when nothing was applied.
+    // Put the terminal's own default colours back. Safe to call more than once,
+    // and when nothing was applied.
     void restore_terminal_colors()
     {
       if (!terminal_colors_applied_)
         return;
 
-      std::cout << osc_reset_default_colors();
+      std::cout << osc_set_default_background(original_background_)
+                << osc_set_default_foreground(original_foreground_);
       std::cout.flush();
       terminal_colors_applied_ = false;
     }
@@ -520,8 +545,14 @@ namespace mistral::tui
     std::shared_ptr<cpptui::Vertical> root_;
 
     // True while the terminal's default colours are tinted to the theme; guards
-    // the matching reset in restore_terminal_colors().
+    // the matching restore in restore_terminal_colors().
     bool terminal_colors_applied_ = false;
+
+    // The terminal's own default colours, captured before the theme's colours
+    // were applied. A default (unset) colour means the terminal did not report
+    // that half, so it was never changed.
+    cpptui::Color original_background_;
+    cpptui::Color original_foreground_;
   };
 
 } // namespace mistral::tui
