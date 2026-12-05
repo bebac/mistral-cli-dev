@@ -119,10 +119,18 @@ namespace
     if (X509_set_pubkey(cert, subject_key) != 1)
       throw std::runtime_error("X509_set_pubkey failed");
 
-    X509_NAME* name = X509_get_subject_name(cert);
+    // Built separately rather than through X509_get_subject_name(): that
+    // getter returns const in OpenSSL 4.0, and filling in entries needs a
+    // mutable name. X509_set_subject_name() takes a const name in both
+    // 3.x and 4.0.
+    X509_NAME* name = X509_NAME_new();
+    if (!name)
+      throw std::runtime_error("X509_NAME_new failed");
     X509_NAME_add_entry_by_txt(
       name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>(common_name), -1, -1, 0);
+    X509_set_subject_name(cert, name);
     X509_set_issuer_name(cert, issuer ? X509_get_subject_name(issuer) : name);
+    X509_NAME_free(name);
 
     if (is_ca)
       add_extension(cert, NID_basic_constraints, "critical,CA:TRUE");

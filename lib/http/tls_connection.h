@@ -124,10 +124,10 @@ namespace mistral::net
     }
     // Sets SNI (DNS names only — RFC 6066 forbids IP literals) and, when
     // verify_identity is true, the identity the peer certificate must
-    // match: DNS names through SSL_set1_host, IP literals through
-    // X509_VERIFY_PARAM_set1_ip_asc. Chain verification alone accepts any
-    // trusted certificate for any domain, so this call is what binds the
-    // certificate to the host actually being contacted.
+    // match: DNS names through X509_VERIFY_PARAM_set1_host, IP literals
+    // through X509_VERIFY_PARAM_set1_ip_asc. Chain verification alone
+    // accepts any trusted certificate for any domain, so this call is
+    // what binds the certificate to the host actually being contacted.
     void set_hostname(const std::string& host, bool verify_identity = true);
     void set_fd(int fd);
     int connect();

@@ -201,9 +201,12 @@ namespace mistral::net
 
     // Chain verification alone accepts any trusted certificate for any
     // domain; binding the expected identity is what makes the check
-    // meaningful. IP literals need the IP form — SSL_set1_host matches
+    // meaningful. IP literals need the IP form — the host form matches
     // DNS names only — and MCP endpoints are frequently loopback or LAN
     // addresses.
+    //
+    // Both go through X509_VERIFY_PARAM rather than the SSL_set1_host()
+    // wrapper, which OpenSSL 4.0 deprecates.
     if (is_ip)
     {
       if (X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl_), bare.c_str()) != 1)
@@ -211,7 +214,7 @@ namespace mistral::net
         throw std::runtime_error("unable to set the expected IP address for TLS verification");
       }
     }
-    else if (SSL_set1_host(ssl_, bare.c_str()) != 1)
+    else if (X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl_), bare.c_str(), 0) != 1)
     {
       throw std::runtime_error("unable to set the expected host name for TLS verification");
     }
