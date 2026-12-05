@@ -4,6 +4,7 @@
 
 #include <openssl/err.h>
 #include <openssl/ssl.h>
+#include <openssl/x509_vfy.h>
 
 #include <sys/socket.h>
 
@@ -81,6 +82,20 @@ namespace mistral::net
       else
       {
         auto [msg, ec] = tls_connection::get_ssl_error_details();
+        // The error queue only says "certificate verify failed"; the
+        // verify result names the actual reason (untrusted issuer,
+        // hostname/IP mismatch, expired, ...). X509_V_OK when
+        // verification is disabled or the failure is not certificate
+        // related.
+        long verify_result = SSL_get_verify_result(ssl);
+        if (verify_result != X509_V_OK)
+        {
+          throw std::runtime_error(std::format(
+            "TLS handshake failed: {} (certificate verify failed: {})",
+            msg,
+            X509_verify_cert_error_string(verify_result)
+          ));
+        }
         throw std::runtime_error(std::format("TLS handshake failed: {}", msg));
       }
     }

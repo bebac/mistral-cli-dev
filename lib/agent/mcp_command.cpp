@@ -164,6 +164,10 @@ namespace mistral::agent
       {
         out += std::format("    error: {}\n", s["error"].get<std::string>());
       }
+      if (s.contains("verify_tls") && !s["verify_tls"].get<bool>())
+      {
+        out += "    warning: TLS certificate verification is disabled\n";
+      }
       if (s.contains("tools"))
       {
         for (const auto& t : s["tools"])

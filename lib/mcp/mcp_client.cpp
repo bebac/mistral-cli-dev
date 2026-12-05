@@ -31,8 +31,8 @@ namespace mistral::mcp
 
   } // namespace
 
-  mcp_client::mcp_client(std::string endpoint_url, std::chrono::seconds request_timeout)
-    : endpoint_url_(std::move(endpoint_url)), timeout_(request_timeout)
+  mcp_client::mcp_client(std::string endpoint_url, std::chrono::seconds request_timeout, bool verify_tls)
+    : endpoint_url_(std::move(endpoint_url)), timeout_(request_timeout), verify_tls_(verify_tls)
   {
   }
 
@@ -100,10 +100,10 @@ namespace mistral::mcp
         // cost off the hot path, which matters once it has to load the
         // trust store for peer verification.
         if (!ssl_ctx_) {
-          ssl_ctx_ = std::make_unique<net::ssl_context>();
+          ssl_ctx_ = std::make_unique<net::ssl_context>(verify_tls_);
         }
         ssl_ = std::make_unique<net::ssl_handle>(ssl_ctx_->get());
-        ssl_->set_hostname(host_);
+        ssl_->set_hostname(host_, verify_tls_);
         ssl_->set_fd(socket_->platform_handle());
         // The handshake throws with the reason baked into the message,
         // so the catch below can close() first (unlike the old blocking

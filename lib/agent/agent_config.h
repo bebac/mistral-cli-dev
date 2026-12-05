@@ -160,6 +160,10 @@ namespace mistral::agent
   // An entry with "enabled": false is dropped when the config is loaded,
   // equivalent to the entry not being present (no auto-connect, not
   // listed by /mcp, template feature flags like xerj_enabled stay false).
+  //
+  // An https entry verifies the server certificate by default; a
+  // self-signed dev endpoint can opt out with "verify_tls": false (see
+  // the field comment below).
   struct mcp_server_config
   {
     // HTTP transport (Streamable HTTP endpoint).
@@ -188,6 +192,16 @@ namespace mistral::agent
     // manager connects this server automatically when the scheduler
     // starts, without requiring /mcp connect.
     bool auto_connect = false;
+
+    // Verify the server's TLS certificate for https endpoints: chain
+    // against the system trust store plus the host identity (DNS name or
+    // IP SAN). Default true. Set false only for a server whose
+    // certificate cannot be validated — a self-signed dev endpoint —
+    // because it disables authentication of the peer: anyone able to
+    // intercept the connection can read the requests and forge the tool
+    // results. A private CA is better handled with SSL_CERT_FILE /
+    // SSL_CERT_DIR. The manager reports a warning while it is off.
+    bool verify_tls = true;
 
     bool is_stdio() const
     {

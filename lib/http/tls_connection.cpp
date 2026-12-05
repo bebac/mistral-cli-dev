@@ -1,8 +1,12 @@
 #include "http/tls_connection.h"
 
+#include <openssl/x509_vfy.h>
+
+#include <arpa/inet.h>
 #include <cerrno>
 #include <format>
 #include <iostream>
+#include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 
@@ -55,7 +59,7 @@ namespace mistral::net
 
   // ---- ssl_context ----
 
-  ssl_context::ssl_context()
+  ssl_context::ssl_context(bool verify_peer)
   {
     const SSL_METHOD* method = TLS_client_method();
     ctx_ = SSL_CTX_new(method);
@@ -64,6 +68,31 @@ namespace mistral::net
       throw std::runtime_error("unable to create SSL context");
     }
     SSL_CTX_set_min_proto_version(ctx_, TLS1_2_VERSION);
+
+    if (verify_peer)
+    {
+      // OpenSSL's client default is SSL_VERIFY_NONE: without this the
+      // handshake completes against any certificate, including a
+      // self-signed one presented by a man-in-the-middle.
+      SSL_CTX_set_verify(ctx_, SSL_VERIFY_PEER, nullptr);
+
+      // System trust store. Honours SSL_CERT_FILE / SSL_CERT_DIR, which
+      // is the supported way to trust a private CA (corporate TLS
+      // inspection) without a code change.
+      if (SSL_CTX_set_default_verify_paths(ctx_) != 1)
+      {
+        // The destructor does not run when a constructor throws.
+        SSL_CTX_free(ctx_);
+        ctx_ = nullptr;
+        throw std::runtime_error("unable to load the default CA bundle");
+      }
+    }
+    else
+    {
+      // Explicit opt-out (mcp_server_config::verify_tls): the peer is
+      // encrypted to but not authenticated.
+      SSL_CTX_set_verify(ctx_, SSL_VERIFY_NONE, nullptr);
+    }
 
     // Allow SSL_write() to be retried with a different buffer pointer than
     // the original call that returned SSL_ERROR_WANT_WRITE or
@@ -131,9 +160,61 @@ namespace mistral::net
     return *this;
   }
 
-  void ssl_handle::set_hostname(const std::string& host)
+  namespace
   {
-    SSL_set_tlsext_host_name(ssl_, host.c_str());
+    // Strips the brackets around an IPv6 literal as it appears in a URL
+    // authority ("[::1]" -> "::1"). Other hosts are returned unchanged.
+    std::string unbracket(std::string_view host)
+    {
+      if (host.size() >= 2 && host.front() == '[' && host.back() == ']')
+      {
+        return std::string(host.substr(1, host.size() - 2));
+      }
+      return std::string(host);
+    }
+
+    bool is_ip_literal(const std::string& host)
+    {
+      in_addr v4{};
+      in6_addr v6{};
+      return inet_pton(AF_INET, host.c_str(), &v4) == 1 || inet_pton(AF_INET6, host.c_str(), &v6) == 1;
+    }
+  } // namespace
+
+  void ssl_handle::set_hostname(const std::string& host, bool verify_identity)
+  {
+    const std::string bare = unbracket(host);
+    const bool is_ip = is_ip_literal(bare);
+
+    // SNI carries a DNS name only (RFC 6066 forbids IP literals), and it
+    // is not verification: it selects which certificate the server
+    // presents, not which one the client accepts.
+    if (!is_ip)
+    {
+      SSL_set_tlsext_host_name(ssl_, bare.c_str());
+    }
+
+    if (!verify_identity)
+    {
+      return;
+    }
+
+    // Chain verification alone accepts any trusted certificate for any
+    // domain; binding the expected identity is what makes the check
+    // meaningful. IP literals need the IP form — SSL_set1_host matches
+    // DNS names only — and MCP endpoints are frequently loopback or LAN
+    // addresses.
+    if (is_ip)
+    {
+      if (X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl_), bare.c_str()) != 1)
+      {
+        throw std::runtime_error("unable to set the expected IP address for TLS verification");
+      }
+    }
+    else if (SSL_set1_host(ssl_, bare.c_str()) != 1)
+    {
+      throw std::runtime_error("unable to set the expected host name for TLS verification");
+    }
   }
 
   void ssl_handle::set_fd(int fd)

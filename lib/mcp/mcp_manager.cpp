@@ -596,6 +596,16 @@ namespace mistral::mcp
         }
       }
 
+      // Surface the opt-out: with verification off the endpoint's
+      // identity is not authenticated, so a man-in-the-middle can read
+      // the requests and forge the tool results the model then acts on.
+      if (!st.config.is_stdio() && !st.config.verify_tls)
+      {
+        st.warning = st.warning.empty()
+          ? "TLS certificate verification is disabled (verify_tls: false)"
+          : st.warning + "; TLS certificate verification is disabled (verify_tls: false)";
+      }
+
       // Create the client (HTTP or stdio transport).
       if (st.config.is_stdio())
       {
@@ -603,7 +613,7 @@ namespace mistral::mcp
       }
       else
       {
-        st.client = std::make_shared<mcp_client>(st.config.url);
+        st.client = std::make_shared<mcp_client>(st.config.url, std::chrono::seconds{30}, st.config.verify_tls);
       }
 
       if (!(co_await st.client->initialize()))
@@ -763,6 +773,10 @@ namespace mistral::mcp
       {
         s["transport"] = "http";
         s["url"] = st.config.url;
+        if (!st.config.verify_tls)
+        {
+          s["verify_tls"] = false;
+        }
       }
       if (!st.error.empty())
       {

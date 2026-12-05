@@ -533,6 +533,8 @@ namespace mistral::agent
     // Optional "enabled": false drops the entry entirely — equivalent to
     // it not being present: no auto-connect, not listed by /mcp, and
     // template feature flags (e.g. xerj_enabled) stay false.
+    // Optional "verify_tls": false disables https certificate
+    // verification for this server (self-signed dev endpoint only).
     if (j.contains("mcpServers") && j["mcpServers"].is_object())
     {
       for (auto& [name, server_json] : j["mcpServers"].items())
@@ -601,6 +603,10 @@ namespace mistral::agent
           if (server_json.contains("auto_connect") && server_json["auto_connect"].is_boolean())
           {
             cfg.auto_connect = server_json["auto_connect"].get<bool>();
+          }
+          if (server_json.contains("verify_tls") && server_json["verify_tls"].is_boolean())
+          {
+            cfg.verify_tls = server_json["verify_tls"].get<bool>();
           }
         }
 

@@ -71,10 +71,17 @@ namespace mistral::net
   };
 
   // RAII wrapper for SSL_CTX.
+  //
+  // Peer verification is on by default: the certificate chain is
+  // validated against the system trust store (SSL_CERT_FILE and
+  // SSL_CERT_DIR are honoured), and the peer identity is bound per
+  // connection in ssl_handle::set_hostname. verify_peer=false turns both
+  // off and exists only for an explicitly opted-in MCP server with a
+  // self-signed certificate (mcp_server_config::verify_tls).
   class ssl_context
   {
   public:
-    ssl_context();
+    explicit ssl_context(bool verify_peer = true);
     ~ssl_context();
 
     ssl_context(ssl_context&& o) noexcept : ctx_(std::exchange(o.ctx_, nullptr))
@@ -115,7 +122,13 @@ namespace mistral::net
     {
       return ssl_;
     }
-    void set_hostname(const std::string& host);
+    // Sets SNI (DNS names only — RFC 6066 forbids IP literals) and, when
+    // verify_identity is true, the identity the peer certificate must
+    // match: DNS names through SSL_set1_host, IP literals through
+    // X509_VERIFY_PARAM_set1_ip_asc. Chain verification alone accepts any
+    // trusted certificate for any domain, so this call is what binds the
+    // certificate to the host actually being contacted.
+    void set_hostname(const std::string& host, bool verify_identity = true);
     void set_fd(int fd);
     int connect();
 

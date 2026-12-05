@@ -45,7 +45,16 @@ namespace mistral::mcp
   class mcp_client : public mcp_client_interface, public net::tcp_connect_task
   {
   public:
-    explicit mcp_client(std::string endpoint_url, std::chrono::seconds request_timeout = std::chrono::seconds{30});
+    // verify_tls=false disables certificate chain validation and host
+    // identity checking for https endpoints. It exists only for a server
+    // whose certificate cannot be validated (a self-signed dev endpoint)
+    // and is driven by mcp_server_config::verify_tls; the caller is
+    // expected to surface a warning. Private CAs belong in the system
+    // trust store (SSL_CERT_FILE / SSL_CERT_DIR) instead.
+    explicit mcp_client(
+      std::string endpoint_url,
+      std::chrono::seconds request_timeout = std::chrono::seconds{30},
+      bool verify_tls = true);
     ~mcp_client() override;
 
     // Parses the endpoint URL and opens a TCP connection (plus the TLS
@@ -125,6 +134,9 @@ namespace mistral::mcp
     // the handle is destroyed first (SSL_free before SSL_CTX_free).
     std::unique_ptr<net::ssl_context> ssl_ctx_;
     std::unique_ptr<net::ssl_handle> ssl_;
+    // Whether https endpoints are authenticated (chain + identity).
+    // Fixed at construction; see the constructor comment.
+    bool verify_tls_ = true;
     std::string connect_error_;
     std::string session_id_;
     json server_info_ = json::object();

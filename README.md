@@ -26,7 +26,7 @@ Built with **C++20**, **coroutines** (via [dripcore](https://github.com/bebac/dr
 
 ### Engineering
 
-- **HTTP/2 + TLS** — efficient, secure communication with the API.
+- **HTTP/2 + TLS** — efficient communication with the API, with certificate and host verification on every TLS connection.
 - **Cross-platform** — works on Unix-like systems (Linux, macOS).
 - **Unit tested** — comprehensive test suite (via [doctest](https://github.com/doctest/doctest)).
 
@@ -535,6 +535,30 @@ like `xerj_enabled` stay false:
   ...
 }
 ```
+
+**TLS verification** — an `https` endpoint is authenticated, not merely
+encrypted: the certificate chain is validated against the system trust
+store and the certificate must be issued for the host actually
+contacted. The identity is checked as a DNS name or as an IP SAN, so
+`https://127.0.0.1:8443/mcp` works when the certificate carries that IP
+address. A failure names the reason:
+
+```
+TLS handshake failed: SSL error: ... (certificate verify failed: IP address mismatch)
+```
+
+A self-signed dev server can opt out per entry:
+
+```json
+"local": { "url": "https://127.0.0.1:8443/mcp", "verify_tls": false }
+```
+
+That disables authentication of the peer — anyone able to intercept the
+connection can read the requests and forge the tool results the model
+then acts on — so `/mcp` shows a warning while it is off. A private CA
+(corporate TLS inspection) is better handled by pointing `SSL_CERT_FILE`
+or `SSL_CERT_DIR` at its bundle; that also covers the model API, which
+always verifies and has no opt-out.
 
 **Managing connections** — use the `/mcp` slash command:
 
