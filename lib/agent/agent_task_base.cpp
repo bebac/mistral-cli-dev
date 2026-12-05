@@ -349,7 +349,7 @@ namespace mistral::agent
         {
           try
           {
-            (void)api::json::parse(tc.function.arguments);
+            [[maybe_unused]] auto res = api::json::parse(tc.function.arguments);
           }
           catch (...)
           {
