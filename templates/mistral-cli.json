@@ -25,6 +25,15 @@
       "api_key_env": "GREENPT_API_KEY",
       "base_url": "https://api.greenpt.ai",
       "api_version": "v1"
+    },
+    "google": {
+      "provider": "google",
+      "model_id": [
+        "gemini-4-hydrogen"
+      ],
+      "api_key_env": "GEMINI_API_KEY",
+      "base_url": "https://generativelanguage.googleapis.com",
+      "api_version": "v1beta/openai"
     }
   },
   "agents": {
