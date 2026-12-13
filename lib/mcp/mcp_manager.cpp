@@ -3,35 +3,27 @@
 #include "agent/agent_system.h"
 #include "common/executable_finder.h"
 #include "common/process_manager.h"
+#include "http/http_probe.h"
 #include "mcp/mcp_client.h"
 #include "mcp/mcp_stdio_client.h"
 #include "mcp/mcp_tool.h"
 
 #include <dripcore/executor.h>
-#include <dripcore/io_awaiter.h>
 #include <dripcore/sleep_awaiter.h>
-#include <uri.h>
 
 #include <chrono>
-#include <cstring>
-#include <filesystem>
 #include <format>
-#include <optional>
+#include <memory>
 #include <stdexcept>
 
 #include <fcntl.h>
-#include <netdb.h>
 #include <signal.h>
 #include <stdlib.h>
-#include <sys/select.h>
-#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 // environ is not declared by <unistd.h> on all platforms (macOS).
 extern char** environ;
-
-namespace fs = std::filesystem;
 
 namespace mistral::mcp
 {
@@ -53,40 +45,6 @@ namespace mistral::mcp
       return path;
     }
 
-    // Parse "http(s)://host:port/path" into host, port, path.
-    struct url_parts
-    {
-      std::string host;
-      uint16_t port = 80;
-      std::string path = "/";
-    };
-
-    std::optional<url_parts> parse_http_url(const std::string& url)
-    {
-      auto parsed = uri::parse(url);
-      if (auto* err = std::get_if<uri::parse_error>(&parsed))
-      {
-        (void)err;
-        return std::nullopt;
-      }
-      auto& u = std::get<uri::uri_view>(parsed);
-      if (u.scheme() != "http" && u.scheme() != "https")
-        return std::nullopt;
-      url_parts parts;
-      parts.host = std::string(u.host());
-      if (parts.host.empty())
-        return std::nullopt;
-      if (!u.port().empty())
-      {
-        parts.port = static_cast<uint16_t>(std::stoi(std::string(u.port())));
-      }
-      else if (u.scheme() == "https")
-      {
-        parts.port = 443;
-      }
-      parts.path = u.path().empty() ? "/" : std::string(u.path());
-      return parts;
-    }
   } // namespace
 
   mcp_manager& mcp_manager::instance()
@@ -116,105 +74,11 @@ namespace mistral::mcp
 
   dripcore::awaitable<bool> mcp_manager::http_check(const std::string& url)
   {
-    auto parts = parse_http_url(url);
-    if (!parts)
-      co_return false;
-
-    // Overall deadline for the check (5 seconds). io_awaiter has no
-    // timeout support, so we poll with sleep_awaiter instead — same
-    // pattern as the HTTP MCP client and mcp_stdio_client.
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-
-    addrinfo hints{};
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    addrinfo* result = nullptr;
-    std::string port_str = std::to_string(parts->port);
-    if (::getaddrinfo(parts->host.c_str(), port_str.c_str(), &hints, &result) != 0)
-    {
-      co_return false;
-    }
-
-    int fd = -1;
-    for (addrinfo* rp = result; rp; rp = rp->ai_next)
-    {
-      fd = ::socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
-      if (fd < 0)
-        continue;
-      ::fcntl(fd, F_SETFL, O_NONBLOCK);
-      int ret = ::connect(fd, rp->ai_addr, rp->ai_addrlen);
-      if (ret == 0)
-        break; // immediate connect
-      if (errno == EINPROGRESS)
-      {
-        // Poll for connect completion. select() writable means the
-        // connect finished (success OR failure) — must check SO_ERROR
-        // AFTER select() to distinguish the two.
-        bool connected = false;
-        while (std::chrono::steady_clock::now() < deadline)
-        {
-          fd_set wfds;
-          FD_ZERO(&wfds);
-          FD_SET(fd, &wfds);
-          timeval tv{0, 10000}; // 10ms
-          int sel = ::select(fd + 1, nullptr, &wfds, nullptr, &tv);
-          if (sel > 0)
-          {
-            // Socket is writable — connect finished. Check SO_ERROR
-            // to see if it succeeded or failed.
-            int err = 0;
-            socklen_t len = sizeof(err);
-            ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
-            if (err == 0)
-            {
-              connected = true;
-            }
-            break;
-          }
-          if (sel < 0 && errno != EINTR)
-          {
-            break; // select error
-          }
-          // sel == 0: timeout, keep polling
-          co_await dripcore::sleep_awaiter{dripcore::executor::current(), nullptr, std::chrono::milliseconds(10)};
-        }
-        if (connected)
-          break;
-      }
-      ::close(fd);
-      fd = -1;
-    }
-    ::freeaddrinfo(result);
-
-    if (fd < 0)
-      co_return false;
-
-    // Send a minimal HTTP GET and check for any response.
-    std::string request =
-      std::format("GET {} HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n\r\n", parts->path, parts->host, parts->port);
-    ssize_t sent = ::send(fd, request.data(), request.size(), MSG_NOSIGNAL);
-    if (sent <= 0)
-    {
-      ::close(fd);
-      co_return false;
-    }
-
-    // Poll for response data (non-blocking recv + sleep).
-    char buf[256];
-    ssize_t n = -1;
-    while (std::chrono::steady_clock::now() < deadline)
-    {
-      n = ::recv(fd, buf, sizeof(buf) - 1, 0);
-      if (n > 0)
-        break; // got data
-      if (n == 0)
-        break; // EOF
-      if (errno != EAGAIN && errno != EWOULDBLOCK)
-        break; // real error
-      co_await dripcore::sleep_awaiter{dripcore::executor::current(), nullptr, std::chrono::milliseconds(10)};
-    }
-    ::close(fd);
-    co_return n > 0;
+    // Delegate to the reusable HTTP(S) probe: real request/response
+    // handling via http::client_context, TLS for https endpoints, and
+    // status parsing — no hand-rolled HTTP/1.1 socket code here.
+    net::http_probe probe;
+    co_return co_await probe.probe(url, std::chrono::seconds(5));
   }
 
   common::process_start_result mcp_manager::start_tracked(const agent::mcp_server_config& cfg)
