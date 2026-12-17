@@ -132,6 +132,13 @@
     ],
     "max_results": 200
   },
+  "file_read": {
+    "max_lines": 1000,
+    "max_bytes": 65536 //,
+    // Use with https://github.com/ast-outline/ast-outline
+    //"outline_command": ["ast-outline", "outline", "{path}"],
+    //"outline_timeout_seconds": 10
+  },
   "policy": {
     "default": "deny"
   }

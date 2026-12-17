@@ -7,6 +7,7 @@
 #include "agent/server_agent_task.h"
 #include "agent/subagent_task.h"
 #include "agent/workspace_bootstrap.h"
+#include "common/executable_finder.h"
 #include "common/process_manager.h"
 #include "http/http_coordinator_task.h"
 #include "mcp/mcp_manager.h"
@@ -33,6 +34,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iostream>
 #include <optional>
@@ -638,14 +640,107 @@ namespace mistral::agent
       config.default_policy = j["policy"].value("default", "deny");
     }
 
+    // Parse the file read guard
+    if (j.contains("file_read") && j["file_read"].is_object())
+    {
+      const auto& fr = j["file_read"];
+      if (fr.contains("max_lines") && fr["max_lines"].is_number_integer())
+      {
+        config.file_read.max_lines = std::max(0, fr["max_lines"].get<int>());
+      }
+      if (fr.contains("max_bytes") && fr["max_bytes"].is_number_integer())
+      {
+        config.file_read.max_bytes = std::max(0, fr["max_bytes"].get<int>());
+      }
+      if (fr.contains("outline_command") && fr["outline_command"].is_array())
+      {
+        for (const auto& part : fr["outline_command"])
+        {
+          if (part.is_string())
+          {
+            config.file_read.outline_command.push_back(part.get<std::string>());
+          }
+        }
+      }
+      if (fr.contains("outline_timeout_seconds") && fr["outline_timeout_seconds"].is_number_integer())
+      {
+        config.file_read.outline_timeout_seconds = std::max(1, fr["outline_timeout_seconds"].get<int>());
+      }
+    }
+
     return config;
   }
 
   // ---- Tool Initialization ----
 
+  namespace
+  {
+    // Build the read guard's outline hook from the configured command.
+    // "{path}" in any argument is replaced by the file path; when no
+    // argument contains it, the path is appended as the last argument.
+    // Returns an empty hook when the command cannot be resolved, and a
+    // hook that yields an empty string when the command fails or prints
+    // nothing - read_file then falls back to its chunked-read hint.
+    mistral::tools::outline_hook make_outline_hook(
+      std::vector<std::string> command,
+      int timeout_seconds,
+      mistral::tools::exec_tools& exec
+    )
+    {
+      if (command.empty() || mistral::utils::resolve_executable(command.front()).empty())
+      {
+        return {};
+      }
+
+      return [command = std::move(command), timeout_seconds, &exec](
+               const std::string& path
+             ) -> dripcore::awaitable<std::string> {
+        std::vector<std::string> args(command.begin() + 1, command.end());
+
+        bool substituted = false;
+        for (auto& arg : args)
+        {
+          std::string replaced;
+          std::size_t pos = 0;
+          while (true)
+          {
+            const std::size_t hit = arg.find("{path}", pos);
+            if (hit == std::string::npos)
+            {
+              replaced.append(arg, pos, std::string::npos);
+              break;
+            }
+            replaced.append(arg, pos, hit - pos);
+            replaced.append(path);
+            pos = hit + 6; // length of "{path}"
+            substituted = true;
+          }
+          arg = std::move(replaced);
+        }
+
+        if (!substituted)
+        {
+          args.push_back(path);
+        }
+
+        auto result = co_await exec.exec(command.front(), args, "", timeout_seconds);
+        if (!result.is_object() || result.value("exit_code", -1) != 0)
+        {
+          co_return std::string{};
+        }
+        co_return result.value("stdout", std::string{});
+      };
+    }
+  } // namespace
+
   void agent_system::initialize_tools(const std::string& tasks_dir)
   {
-    file_tools_ = std::make_unique<mistral::tools::file_tools>();
+    file_tools_ = std::make_unique<mistral::tools::file_tools>(
+      mistral::tools::read_guard_settings{
+        .max_lines = config_.file_read.max_lines,
+        .max_bytes = config_.file_read.max_bytes
+      }
+    );
 #ifdef MISTRAL_ENABLE_TREE_SITTER
     code_tools_ = std::make_unique<mistral::tools::code_tools>(config_.code_index);
 #endif
@@ -659,6 +754,13 @@ namespace mistral::agent
     // mcp_server_config::process_name) through this manager.
     mcp::mcp_manager::instance().set_process_manager(process_manager_.get());
     process_tools_ = std::make_unique<mistral::tools::process_tools>(*process_manager_);
+
+    // The outline hook runs the configured command through exec_tools, so
+    // it is wired once exec_tools exists. An unresolvable command leaves
+    // the hook empty and the guard degrades to its hint alone.
+    file_tools_->set_outline_hook(
+      make_outline_hook(config_.file_read.outline_command, config_.file_read.outline_timeout_seconds, *exec_tools_)
+    );
   }
 
   void agent_system::register_slash_commands()
@@ -893,10 +995,40 @@ namespace mistral::agent
       arg("max_depth", "Maximum recursion depth (0 for unlimited)", 1)
     );
 
+    const int read_limit = config_.file_read.max_lines;
+    const int read_limit_bytes = config_.file_read.max_bytes;
+    std::string read_description =
+      "Read file contents. Use line_from and line_to for specific ranges. "
+      "Set both to 0 to read entire file. Lines are 1-indexed.";
+
+    std::string read_limits;
+    if (read_limit > 0 && read_limit_bytes > 0)
+    {
+      read_limits = std::format("{} lines and {} bytes", read_limit, read_limit_bytes);
+    }
+    else if (read_limit > 0)
+    {
+      read_limits = std::format("{} lines", read_limit);
+    }
+    else if (read_limit_bytes > 0)
+    {
+      read_limits = std::format("{} bytes", read_limit_bytes);
+    }
+
+    if (!read_limits.empty())
+    {
+      read_description += std::format(
+        " A single call reads at most {} of source content (line-number prefixes are additional): a "
+        "whole-file read of a larger file is refused, and the response carries an outline of the file's "
+        "symbols (when an outline hook is configured) plus "
+        "the line ranges to request instead. A longer range is truncated and reports next_line.",
+        read_limits
+      );
+    }
+
     global_tools_.register_tool(
       "read",
-      "Read file contents. Use line_from and line_to for specific ranges. "
-      "Set both to 0 to read entire file. Lines are 1-indexed.",
+      read_description,
       &file_tools,
       &mistral::tools::file_tools::read_file,
       arg("path", "File path to read"),

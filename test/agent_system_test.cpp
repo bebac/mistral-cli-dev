@@ -3,6 +3,7 @@
 #include "agent/interactive_agent_task.h"
 #include "agent/model_command.h"
 #include "agent/tool_registry.h"
+#include "common/embedded_resources.h"
 #include "tui/tui_bridge_tasks.h"
 #include "tools/exec_tools.h"
 #include "tools/file_tools.h"
@@ -14,6 +15,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -2379,6 +2381,39 @@ TEST_CASE("patchset storage - multiple edits in patchset")
 
   // Clean up
   agent_sys.remove_patchset("multi-edit");
+}
+
+TEST_CASE("shipped mistral-cli.json template parses with the loader's flags")
+{
+  // The template is seeded verbatim into new workspaces and parsed with
+  // ignore_comments=true (see agent_system::load_config_from_file), so
+  // hand edits may use // comments. Nothing else validates it: a syntax
+  // error would only surface when a user starts the CLI in a freshly
+  // bootstrapped workspace, so check it here.
+  const std::string text(mistral::embedded::config_json());
+
+  nlohmann::ordered_json parsed;
+  std::string error;
+  try
+  {
+    parsed = nlohmann::ordered_json::parse(text, nullptr, true, true);
+  }
+  catch (const std::exception& e)
+  {
+    error = e.what();
+  }
+  REQUIRE_MESSAGE(error.empty(), "shipped mistral-cli.json template does not parse: " << error);
+
+  REQUIRE(parsed.contains("file_read"));
+  CHECK(parsed["file_read"].value("max_lines", -1) == 1000);
+  CHECK(parsed["file_read"].value("max_bytes", -1) == 65536);
+
+  // The outline hook ships commented out: the guard must work without an
+  // external tool, so the default config must not name one.
+  CHECK_FALSE(parsed["file_read"].contains("outline_command"));
+
+  REQUIRE(parsed.contains("agents"));
+  CHECK(parsed["agents"].contains("main"));
 }
 
 TEST_SUITE_END();

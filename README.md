@@ -350,7 +350,7 @@ In the TUI, **Esc** during an approval prompt rejects the call.
 | Tool | Description |
 |------|-------------|
 | `ls` | List files and directories. |
-| `read` | Read file contents (supports line ranges). |
+| `read` | Read file contents (supports line ranges; whole-file reads are capped, see below). |
 | `outline` | List the symbols defined in a C/C++ source file with their line ranges. |
 | `read_symbol` | Extract the exact source text of a symbol definition. |
 | `find_symbol` | Find symbol definitions by name across a directory tree. |
@@ -365,8 +365,38 @@ In the TUI, **Esc** during an approval prompt rejects the call.
 Which tools an agent may use is configured per agent via `available_tools`
 in `mistral-cli.json`. File edits go through the patchset workflow
 (see `.mistral-cli/sys_patchset_instructions.md`) rather than a direct
-write tool. The code exploration tools are syntax-aware (no matches in
-comments, strings or preprocessor directives).
+write tool.
+
+The five syntax-aware tools — `outline`, `read_symbol`, `find_symbol`,
+`find_references`, `ast_search` — are only registered when the build sets
+`MISTRAL_ENABLE_TREE_SITTER=ON` (off by default). They match on syntax, so
+there are no hits in comments, strings or preprocessor directives. In a
+default build, use an MCP code-search server or `exec` with `grep` instead.
+
+#### File read guard
+
+`read` refuses a whole-file read of a file over `file_read.max_lines` (1000
+lines) or `file_read.max_bytes` (64 KiB) instead of returning it, and the
+response names the line range to request instead. Both limits matter: a
+minified bundle is a single line and megabytes of text, so a line limit
+alone would not bound the context. `max_bytes` counts source bytes;
+line-number prefixes and other rendering overhead are additional. When
+`file_read.outline_command` is configured, the refusal also carries that
+command's structural outline of the file, so the agent can pick the range
+it needs:
+
+```json
+"file_read": {
+  "max_lines": 1000,
+  "max_bytes": 65536,
+  "outline_command": ["ast-outline", "outline", "{path}"],
+  "outline_timeout_seconds": 10
+}
+```
+
+The hook is optional — without it (or when the command is not installed) a
+refused read reports the chunked-read hint alone. See
+[doc/file-read-guard.md](doc/file-read-guard.md).
 
 ### Models
 

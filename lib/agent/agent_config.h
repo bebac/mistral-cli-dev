@@ -209,6 +209,38 @@ namespace mistral::agent
     }
   };
 
+  // ---- File Read Guard ----
+  // Caps how much of one file a single read tool call may return, so an
+  // agent cannot fill the context window by reading a huge file whole
+  // (third_party/nlohmann/json.hpp is ~25k lines).
+  struct file_read_config
+  {
+    // Maximum number of lines a single read may return. A whole-file read
+    // of a longer file is refused; a range read is truncated. 0 disables
+    // the line limit.
+    int max_lines = 1000;
+
+    // Maximum number of source bytes a single read may return, including
+    // original line endings but excluding line-number prefixes and other
+    // rendering overhead. The line limit alone does not bound context: a
+    // minified file has few lines and megabytes of text. 0 disables the
+    // byte limit.
+    int max_bytes = 64 * 1024;
+
+    // External command that summarises a file's structure, returned
+    // instead of the content when a whole-file read is refused, e.g.
+    //   ["ast-outline", "outline", "{path}"]
+    // "{path}" in any argument is replaced by the file path; when no
+    // argument contains it, the path is appended. Empty = no hook: a
+    // refused read reports the chunked-read hint alone. A command that
+    // cannot be resolved at startup is ignored, so the guard never
+    // depends on an external tool being installed.
+    std::vector<std::string> outline_command;
+
+    // Wall-clock timeout for outline_command, in seconds.
+    int outline_timeout_seconds = 10;
+  };
+
   // ---- Full Configuration ----
   // Represents the complete configuration loaded from mistral-cli.json.
   struct full_config
@@ -220,6 +252,7 @@ namespace mistral::agent
 #endif
     std::string default_policy = "deny";
     std::map<std::string, mcp_server_config> mcp_servers;
+    file_read_config file_read;
   };
 
 } // namespace mistral::agent
