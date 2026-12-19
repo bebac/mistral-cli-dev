@@ -4,6 +4,7 @@
 #include <dripcore/channel.h>
 #include <nlohmann/json.hpp>
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <variant>
@@ -15,12 +16,18 @@ namespace mistral::api
 
   // ---- Message content ----
 
-  // Represents the content of a message (thinking or text).
+  // Represents the content of a message (thinking, text, or image_url).
   struct message_content
   {
-    std::string type;    // "thinking" or "text"
-    std::string content; // the accumulated content
+    std::string type;    // "thinking", "text", or "image_url"
+    std::string content; // the accumulated content (empty for image_url)
     std::optional<bool> closed;
+
+    // type == "image_url": the data URL sent on the wire
+    // ("data:<mime>;base64,..."), and the persisted file reference
+    // (image_ref) used in chat files instead of embedding the data URL.
+    std::optional<std::string> image_url;
+    std::optional<std::string> image_ref;
   };
 
   inline void to_json(json& j, const message_content& mc)
@@ -40,6 +47,12 @@ namespace mistral::api
       {
         j["closed"] = *mc.closed;
       }
+    }
+    else if (mc.type == "image_url" && mc.image_url)
+    {
+      // Object form: valid on the Mistral API (ImageURL object) and the
+      // form OpenAI-compatible endpoints expect.
+      j["image_url"] = json{{"url", *mc.image_url}};
     }
   }
 
@@ -63,6 +76,21 @@ namespace mistral::api
         // Extract text from the first (and should be only) text_chunk
         mc.content = thinking_json[0]["text"].get<std::string>();
       }
+    }
+    else if (mc.type == "image_url")
+    {
+      // Wire form: image_url is a plain string or an ImageURL object.
+      if (j.contains("image_url"))
+      {
+        const auto& iu = j["image_url"];
+        if (iu.is_string())
+          mc.image_url = iu.get<std::string>();
+        else if (iu.is_object() && iu.contains("url") && iu["url"].is_string())
+          mc.image_url = iu["url"].get<std::string>();
+      }
+      // Persistence form: the file reference instead of the data URL.
+      if (j.contains("image_ref") && j["image_ref"].is_string())
+        mc.image_ref = j["image_ref"].get<std::string>();
     }
     if (j.contains("closed") && !j["closed"].is_null())
     {
@@ -170,13 +198,14 @@ namespace mistral::api
     json j = {{"role", m.role}};
 
     // Content is always a vector of message_content.
-    // Filter out empty text content blocks (but keep thinking blocks and closed blocks).
+    // Filter out empty text content blocks (but keep thinking blocks, closed
+    // blocks, and image blocks).
     std::vector<message_content> non_empty_content;
     for (const auto& mc : m.content)
     {
       // Keep all thinking blocks (even if empty, they might have closed flag)
-      // Keep text blocks only if they have content
-      if (mc.type == "thinking" || !mc.content.empty())
+      // Keep text blocks only if they have content; image blocks always.
+      if (mc.type == "thinking" || mc.type == "image_url" || !mc.content.empty())
       {
         non_empty_content.push_back(mc);
       }
@@ -238,6 +267,69 @@ namespace mistral::api
     j = message_to_json(m, true);
   }
 
+  // Persistence form of message_to_json(m, true): identical, except image
+  // blocks are stored as {"type": "image_url", "image_ref": "<path>"} and the
+  // base64 data URL is never embedded in the chat file. resolve_ref supplies
+  // the reference for image blocks that have none (e.g. tool-produced images,
+  // whose bytes the caller writes to a sidecar dir); when no reference is
+  // available the block is dropped from the stored form.
+  using stored_image_ref_resolver = std::function<std::optional<std::string>(const message_content&)>;
+  inline json message_to_json_stored(const message& m, const stored_image_ref_resolver& resolve_ref = {})
+  {
+    json j = {{"role", m.role}};
+
+    json content_arr = json::array();
+    bool any = false;
+    for (const auto& mc : m.content)
+    {
+      // Same filter as message_to_json with include_thinking=true: thinking
+      // blocks always, text blocks only when non-empty, image blocks always.
+      if (mc.type != "thinking" && mc.type != "image_url" && mc.content.empty())
+        continue;
+      any = true;
+      if (mc.type == "image_url")
+      {
+        std::optional<std::string> ref = mc.image_ref;
+        if (!ref && resolve_ref)
+          ref = resolve_ref(mc);
+        if (ref)
+          content_arr.push_back(json{{"type", "image_url"}, {"image_ref", *ref}});
+        continue;
+      }
+      content_arr.push_back(json(mc));
+    }
+
+    if (any)
+    {
+      // Mirror the single-text-block collapse of message_to_json.
+      if (content_arr.size() == 1 && content_arr[0].contains("type") && content_arr[0]["type"] == "text")
+      {
+        j["content"] = content_arr[0]["text"];
+      }
+      else
+      {
+        j["content"] = std::move(content_arr);
+      }
+    }
+    if (m.role == "tool" && !j.contains("content"))
+    {
+      j["content"] = "";
+    }
+    if (m.tool_calls && !m.tool_calls->empty())
+    {
+      j["tool_calls"] = *m.tool_calls;
+    }
+    if (m.name)
+    {
+      j["name"] = *m.name;
+    }
+    if (m.tool_call_id)
+    {
+      j["tool_call_id"] = *m.tool_call_id;
+    }
+    return j;
+  }
+
   // Inverse of message_to_json: parse a message from its JSON form.
   // Content may be a plain string (single text block) or an array of
   // message_content blocks.
@@ -292,6 +384,11 @@ namespace mistral::api
   // field instead of being included as content array blocks (Mistral format).
   // This is required for OpenAI-compatible providers (e.g. GreenPT, DeepSeek)
   // that expect reasoning as a separate field, not as content array entries.
+  //
+  // Image blocks are kept for user/assistant messages. For tool messages they
+  // are dropped here: OpenAI Chat Completions rejects image_url in role "tool",
+  // so the OpenAI provider relocates them into a synthetic user message
+  // (see openai_provider::apply_messages).
   inline json message_to_json_openai_compatible(const message& m)
   {
     json j = {{"role", m.role}};
@@ -299,6 +396,7 @@ namespace mistral::api
     // Extract thinking content and text content separately
     std::string reasoning_content;
     std::vector<message_content> text_content;
+    std::vector<message_content> image_content;
 
     for (const auto& mc : m.content)
     {
@@ -308,32 +406,30 @@ namespace mistral::api
           reasoning_content += " ";
         reasoning_content += mc.content;
       }
+      else if (mc.type == "image_url")
+      {
+        if (m.role != "tool")
+          image_content.push_back(mc);
+      }
       else if (!mc.content.empty())
       {
         text_content.push_back(mc);
       }
     }
 
+    std::vector<message_content> content_blocks = text_content;
+    content_blocks.insert(content_blocks.end(), image_content.begin(), image_content.end());
+
     // Set content
-    if (!text_content.empty())
+    if (!content_blocks.empty())
     {
-      if (text_content.size() == 1 && text_content[0].type == "text")
+      if (content_blocks.size() == 1 && content_blocks[0].type == "text")
       {
-        j["content"] = text_content[0].content;
+        j["content"] = content_blocks[0].content;
       }
       else
       {
-        json content_arr = json::array();
-        for (const auto& mc : text_content)
-        {
-          json block = {{"type", mc.type}};
-          if (mc.type == "text")
-          {
-            block["text"] = mc.content;
-          }
-          content_arr.push_back(block);
-        }
-        j["content"] = content_arr;
+        j["content"] = content_blocks;
       }
     }
     else

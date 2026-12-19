@@ -2,6 +2,7 @@
 #define MISTRAL_CONVERSATION_H
 
 #include "api/types.h"
+#include "common/image_utils.h"
 
 #include <filesystem>
 #include <format>
@@ -25,6 +26,13 @@ namespace mistral::agent
       mc.type = "text";
       mc.content = content;
       messages_.push_back({.role = "user", .content = {std::move(mc)}});
+    }
+
+    // User message with mixed content blocks (e.g. text + image_url from
+    // @path mentions).
+    void add_user_message(const std::vector<api::message_content>& content)
+    {
+      messages_.push_back({.role = "user", .content = content});
     }
 
     void add_assistant_message(
@@ -52,6 +60,17 @@ namespace mistral::agent
       mc.type = "text";
       mc.content = content;
       messages_.push_back({.role = "tool", .content = {std::move(mc)}, .name = name, .tool_call_id = tool_call_id});
+    }
+
+    // Tool result with mixed content blocks (text + image_url blocks from
+    // tools that return images, e.g. MCP screenshots or read on an image).
+    void add_tool_result(
+      const std::string& name,
+      const std::string& tool_call_id,
+      const std::vector<api::message_content>& content
+    )
+    {
+      messages_.push_back({.role = "tool", .content = content, .name = name, .tool_call_id = tool_call_id});
     }
 
     void set_system_message(const std::string& content)
@@ -202,6 +221,11 @@ namespace mistral::agent
     // Load messages from a chat file written by save(). Replaces the
     // current history. Returns the number of messages loaded.
     // Throws std::runtime_error when the file is unreadable or malformed.
+    //
+    // Image blocks stored as references (image_ref) are re-resolved to data
+    // URLs here: absolute refs and refs relative to the chat file's directory
+    // (sidecar assets) first, then as-is (cwd-relative). Blocks whose file is
+    // gone or over the size cap are dropped and reported in load_warnings().
     size_t load(const std::string& chat_path)
     {
       std::ifstream in(chat_path);
@@ -232,8 +256,56 @@ namespace mistral::agent
         loaded.push_back(api::message_from_json(msg_json));
       }
 
+      load_warnings_.clear();
+      const auto chat_dir = std::filesystem::path(chat_path).parent_path();
+      for (auto& msg : loaded)
+      {
+        std::vector<api::message_content> resolved;
+        resolved.reserve(msg.content.size());
+        for (auto& mc : msg.content)
+        {
+          if (mc.type == "image_url" && mc.image_ref && !mc.image_url)
+          {
+            const std::filesystem::path ref(*mc.image_ref);
+            std::vector<std::string> candidates;
+            if (ref.is_absolute())
+            {
+              candidates.push_back(ref.string());
+            }
+            else
+            {
+              candidates.push_back((chat_dir / ref).string());
+              candidates.push_back(ref.string());
+            }
+            for (const auto& cand : candidates)
+            {
+              if (auto url = utils::load_image_data_url(cand))
+              {
+                mc.image_url = std::move(url);
+                break;
+              }
+            }
+            if (!mc.image_url)
+            {
+              load_warnings_.push_back(
+                std::format("dropped image reference '{}' (file missing or over the size cap)", *mc.image_ref)
+              );
+              continue;
+            }
+          }
+          resolved.push_back(std::move(mc));
+        }
+        msg.content = std::move(resolved);
+      }
+
       messages_ = std::move(loaded);
       return messages_.size();
+    }
+
+    // Non-fatal problems from the last load() (e.g. dropped image refs).
+    const std::vector<std::string>& load_warnings() const
+    {
+      return load_warnings_;
     }
 
     // Extract the session id from a chat file name ("chat_<id>.json").
@@ -288,10 +360,57 @@ namespace mistral::agent
       std::ofstream out(chat_path);
       if (out)
       {
+        // Image blocks are stored as references, never as embedded base64.
+        // Blocks that already have a ref (e.g. @path mentions) keep it;
+        // tool-produced images (data URL only) are written to a sidecar
+        // assets dir next to the chat file and referenced relatively.
+        const std::filesystem::path chat_fs(chat_path);
+        const std::string assets_dir = (chat_fs.parent_path() / (chat_fs.stem().string() + "_assets")).string();
+        const std::string assets_rel = chat_fs.stem().string() + "_assets";
+        int asset_counter = 0;
+
+        auto resolve_ref = [&](const api::message_content& mc) -> std::optional<std::string> {
+          if (!mc.image_url) {
+            return std::nullopt;
+          }
+          const std::string& url = *mc.image_url;
+          constexpr std::string_view prefix = "data:";
+          if (url.compare(0, prefix.size(), prefix) != 0) {
+            return std::nullopt;
+          }
+          const auto semi = url.find(';');
+          const auto comma = url.find(',');
+          if (semi == std::string::npos || comma == std::string::npos || comma < semi) {
+            return std::nullopt;
+          }
+          const std::string mime = url.substr(prefix.size(), semi - prefix.size());
+          auto ext = mime == "image/png"   ? ".png"
+                   : mime == "image/jpeg" ? ".jpg"
+                   : mime == "image/webp" ? ".webp"
+                   : mime == "image/gif"  ? ".gif"
+                                          : ".bin";
+          auto bytes = utils::base64_decode(url.substr(comma + 1));
+          if (!bytes) {
+            return std::nullopt;
+          }
+          std::error_code ec;
+          std::filesystem::create_directories(assets_dir, ec);
+          const std::string name = std::format("img_{}{}", asset_counter++, ext);
+          std::ofstream asset(assets_dir + "/" + name, std::ios::binary);
+          if (!asset) {
+            return std::nullopt;
+          }
+          asset.write(bytes->data(), static_cast<std::streamsize>(bytes->size()));
+          if (!asset) {
+            return std::nullopt;
+          }
+          return assets_rel + "/" + name;
+        };
+
         api::json j = api::json::array();
         for (const auto& msg : messages_)
         {
-          j.push_back(api::message_to_json(msg, true)); // Include thinking for logging
+          j.push_back(api::message_to_json_stored(msg, resolve_ref));
         }
         out << j.dump(2);
       }
@@ -302,6 +421,7 @@ namespace mistral::agent
     }
 
     std::vector<api::message> messages_;
+    std::vector<std::string> load_warnings_;
   };
 
 } // namespace mistral::agent

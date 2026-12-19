@@ -384,13 +384,44 @@ namespace mistral::agent
         {
           model_cfg.model_ids.push_back(model_json["model_id"].get<std::string>());
         }
+
         if (model_cfg.model_ids.empty())
         {
           model_cfg.model_ids.push_back(name);
         }
+
         model_cfg.api_key_env = model_json.value("api_key_env", "MISTRAL_API_KEY");
         model_cfg.base_url = model_json.value("base_url", "https://api.mistral.ai");
         model_cfg.api_version = model_json.value("api_version", "v1");
+
+        // Capability flags: entry-level "capabilities" applies to every id;
+        // "model_capabilities" maps individual ids to their own list (one
+        // entry's id list can mix families).
+        auto parse_cap_list = [](const json& v) {
+          std::vector<std::string> caps;
+          if (v.is_array())
+          {
+            for (const auto& c : v)
+            {
+              if (c.is_string())
+                caps.push_back(c.get<std::string>());
+            }
+          }
+          return caps;
+        };
+
+        if (model_json.contains("capabilities") && !model_json["capabilities"].is_null())
+        {
+          model_cfg.capabilities = parse_cap_list(model_json["capabilities"]);
+        }
+
+        if (model_json.contains("model_capabilities") && model_json["model_capabilities"].is_object())
+        {
+          for (auto& [id, caps] : model_json["model_capabilities"].items())
+          {
+            model_cfg.model_capabilities[id] = parse_cap_list(caps);
+          }
+        }
 
         // Parse sampling parameters
         model_cfg.sampling = parse_sampling_params(model_json);
@@ -999,7 +1030,9 @@ namespace mistral::agent
     const int read_limit_bytes = config_.file_read.max_bytes;
     std::string read_description =
       "Read file contents. Use line_from and line_to for specific ranges. "
-      "Set both to 0 to read entire file. Lines are 1-indexed.";
+      "Set both to 0 to read entire file. Lines are 1-indexed. "
+      "Image files (png, jpeg, webp, gif) are returned as images when the active model supports vision; "
+      "binary non-image files are refused.";
 
     std::string read_limits;
     if (read_limit > 0 && read_limit_bytes > 0)
@@ -1483,6 +1516,16 @@ namespace mistral::agent
   std::string agent_system::resolve_model_id(const std::string& model_name) const
   {
     return resolve_model_id(model_name, std::nullopt);
+  }
+
+  vision_support agent_system::model_vision_support(const std::string& model_name) const
+  {
+    auto it = config_.models.find(model_name);
+    if (it == config_.models.end())
+    {
+      return vision_support::unknown;
+    }
+    return classify_model_vision(it->second, resolve_model_id(model_name));
   }
 
   std::string agent_system::resolve_model_id(const agent_config& agent_cfg) const

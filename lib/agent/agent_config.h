@@ -7,6 +7,7 @@
 #include "tools/code_index.h"
 #endif
 
+#include <algorithm>
 #include <map>
 #include <optional>
 #include <string>
@@ -29,6 +30,12 @@ namespace mistral::agent
     // the default; agent_system tracks the active selection.
     std::vector<std::string> model_ids;
 
+    // Capability flags. "capabilities" on the entry applies to every id in
+    // model_ids; "model_capabilities" overrides individual ids (one entry's
+    // id list can mix families, e.g. vision and non-vision models).
+    std::optional<std::vector<std::string>> capabilities;
+    std::map<std::string, std::vector<std::string>> model_capabilities;
+
     std::string api_key_env;        // Environment variable for API key
     std::string base_url;           // API base URL
     std::string api_version = "v1"; // API version
@@ -40,6 +47,56 @@ namespace mistral::agent
     // tool schema generation only; not part of the API sampling parameters.
     std::optional<bool> strict_mode;
   };
+
+  // Vision support of a model id, resolved from config plus a built-in
+  // heuristic. Unknown means "not configured": callers treat it as
+  // permissive (send the image, let the server error surface), while
+  // known-unsupported means refuse (do not send).
+  enum class vision_support
+  {
+    supported,
+    unsupported,
+    unknown
+  };
+
+  // Mistral's documented vision families: pixtral*, mistral-large*,
+  // mistral-medium*, mistral-small*, ministral*. Used as the heuristic for
+  // the "mistral" provider when no capabilities are configured.
+  inline bool mistral_id_looks_vision(const std::string& model_id)
+  {
+    for (const char* prefix : {"pixtral", "mistral-large", "mistral-medium", "mistral-small", "ministral"})
+    {
+      const std::string_view p(prefix);
+      if (model_id.size() >= p.size() && model_id.compare(0, p.size(), p) == 0)
+        return true;
+    }
+    return false;
+  }
+
+  // Resolve vision support for one model id of a model entry: explicit
+  // per-id capabilities win, then entry-level capabilities, then the
+  // mistral-provider heuristic, then unknown.
+  inline vision_support classify_model_vision(const model_config& cfg, const std::string& model_id)
+  {
+    auto it = cfg.model_capabilities.find(model_id);
+    if (it != cfg.model_capabilities.end())
+    {
+      return std::find(it->second.begin(), it->second.end(), "vision") != it->second.end()
+               ? vision_support::supported
+               : vision_support::unsupported;
+    }
+    if (cfg.capabilities)
+    {
+      return std::find(cfg.capabilities->begin(), cfg.capabilities->end(), "vision") != cfg.capabilities->end()
+               ? vision_support::supported
+               : vision_support::unsupported;
+    }
+    if (cfg.provider == "mistral")
+    {
+      return mistral_id_looks_vision(model_id) ? vision_support::supported : vision_support::unknown;
+    }
+    return vision_support::unknown;
+  }
 
   // ---- Server-side Agent Configuration ----
   // Describes a Mistral Agents API entity (POST /v1/agents). When set on

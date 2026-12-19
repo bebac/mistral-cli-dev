@@ -35,6 +35,12 @@ namespace mistral::api
 
     // Parse the OpenAI-compatible "reasoning_content" delta field.
     void parse_delta_fields(const json& delta, stream_delta& result) const override;
+
+    // Like the base implementation, but tool messages carrying image blocks
+    // additionally emit a synthetic user message right after the tool
+    // message holding those images: OpenAI Chat Completions only accepts
+    // image_url in role "user", never in role "tool".
+    void apply_messages(json& body, const std::vector<message>& messages) const override;
   };
 } // namespace mistral::api
 

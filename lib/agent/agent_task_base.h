@@ -28,6 +28,19 @@
 
 namespace mistral::agent
 {
+  // Result of executing a tool: the text result (recorded and displayed)
+  // plus any image blocks the tool returned. Tools signal images via a
+  // top-level "images" array in their JSON result:
+  //   "images": [{"mimeType": "image/png", "data": "<base64>"}]
+  // (MCP tools/call image content items are mapped to this shape, and the
+  // read tool uses it for image files.) The "images" key is stripped before
+  // the text result is recorded.
+  struct tool_execution_result
+  {
+    std::string text;
+    std::vector<api::message_content> images;
+  };
+
   class agent_task_base : public dripcore::task
   {
   public:
@@ -122,7 +135,7 @@ namespace mistral::agent
     );
     void accumulate_message_content(std::vector<api::message_content>& accumulated, api::message_content mc);
     std::optional<std::string> accumulate_tool_call(std::vector<api::tool_call>& accumulated, api::tool_call tc);
-    auto execute_tool(const api::tool_call& tc) -> dripcore::awaitable<std::string>;
+    auto execute_tool(const api::tool_call& tc) -> dripcore::awaitable<tool_execution_result>;
     // Run an exec tool call as a streaming task: spawn it, forward its
     // output to on_tool_output(), and return the final JSON. The run is
     // registered as the current cancellable operation, so ESC stops the
@@ -141,7 +154,7 @@ namespace mistral::agent
     std::optional<std::string> precheck_tool_call(const api::tool_call& tc, const api::json& tool_args) const;
     policy_result evaluate_tool_policy(const api::tool_call& tc, const api::json& tool_args) const;
     static api::json build_tool_rejection(const std::string& status, const std::string& message);
-    auto execute_and_record_tool(const api::tool_call& tc) -> dripcore::awaitable<std::string>;
+    auto execute_and_record_tool(const api::tool_call& tc) -> dripcore::awaitable<tool_execution_result>;
 
     // Agent identifier
     std::string agent_id_;

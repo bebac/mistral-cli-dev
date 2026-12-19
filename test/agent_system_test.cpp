@@ -1958,7 +1958,7 @@ namespace
 
     dripcore::awaitable<> body() override
     {
-      result_ = co_await execute_tool(tc_);
+      result_ = (co_await execute_tool(tc_)).text;
       co_return;
     }
 

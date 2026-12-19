@@ -182,6 +182,7 @@ set(MISTRAL_CORE_SOURCES
     lib/agent/model_command.cpp
     lib/tools/patchset_tools.cpp
     lib/common/string_utils.cpp
+    lib/common/image_utils.cpp
     lib/common/executable_finder.cpp
     lib/common/subprocess.cpp
     lib/common/process_manager.cpp

@@ -1,5 +1,8 @@
 #include "tools/file_tools.h"
 
+#include "common/image_utils.h"
+#include "common/string_utils.h"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -134,6 +137,44 @@ namespace mistral::tools
     if (!fs::is_regular_file(path, ec))
     {
       co_return {{"error", std::format("cannot read '{}': not a regular file", path)}};
+    }
+
+    // Image files are returned as an image block, not as text: the model
+    // needs an image_url content block, which base64-as-text cannot provide.
+    if (auto mime = utils::mime_type_from_extension(path))
+    {
+      if (line_from > 0 || line_to > 0)
+      {
+        co_return {{"error", std::format("line_from/line_to do not apply to image files ('{}')", path)}};
+      }
+      const auto url = utils::load_image_data_url(path);
+      if (!url)
+      {
+        co_return {{
+          "error",
+          std::format(
+            "cannot read image '{}': unreadable or over the {} MB limit", path, utils::k_max_image_bytes / (1024 * 1024)
+          )
+        }};
+      }
+      // Split the data URL into mime + base64 for the images array; the
+      // agent layer turns them into image_url content blocks.
+      const auto comma = url->find(',');
+      const std::string payload = url->substr(comma + 1);
+      co_return json{
+        {"path", path},
+        {"mime_type", *mime},
+        {"bytes", fs::file_size(path, ec)},
+        {"images", json::array({json{{"mimeType", *mime}, {"data", payload}}})},
+      };
+    }
+
+    // Binary files are refused explicitly: reading them as text would put
+    // invalid UTF-8 into the tool result and abort the agent turn when the
+    // result is serialized (see doc/draft/vision-image-support.md).
+    if (!utils::is_text_file(path))
+    {
+      co_return {{"error", std::format("'{}' is a binary file; only text files can be read", path)}};
     }
 
     const int total_lines = count_lines(path);

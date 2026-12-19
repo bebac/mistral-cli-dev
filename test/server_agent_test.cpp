@@ -414,7 +414,7 @@ namespace
       tc.id = "call_1";
       tc.function.name = "web_search";
       tc.function.arguments = R"({"query":"test query"})";
-      *result_ = co_await execute_tool(tc);
+      *result_ = (co_await execute_tool(tc)).text;
       request_ch_->close();
       co_return;
     }

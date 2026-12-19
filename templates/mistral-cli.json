@@ -9,6 +9,14 @@
         "zai-glm-5-3",
         "mistral-small-latest"
       ],
+      // Vision capability flags. Mistral-family ids (pixtral*, mistral-large*,
+      // mistral-medium*, mistral-small*, ministral*) are detected automatically;
+      // list a model id here with an empty array to mark it as known non-vision
+      // (images attached to it are refused instead of sent). Use "capabilities"
+      // on the entry to set flags for every id in the entry at once.
+      "model_capabilities": {
+        "zai-glm-5-3": []
+      },
       "strict_mode": true,
       "api_key_env": "MISTRAL_API_KEY",
       "base_url": "https://api.mistral.ai",

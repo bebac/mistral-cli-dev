@@ -568,7 +568,36 @@ namespace mistral::agent
     return orphaned_name;
   }
 
-  auto agent_task_base::execute_tool(const api::tool_call& tc) -> dripcore::awaitable<std::string>
+  namespace
+  {
+    // Split a tool's JSON result into the text part and image blocks. The
+    // reserved "images" array ([{"mimeType","data"}]) becomes image_url
+    // blocks and is removed from the text result.
+    tool_execution_result make_tool_result(api::json result)
+    {
+      tool_execution_result out;
+      if (result.is_object() && result.contains("images") && result["images"].is_array())
+      {
+        for (const auto& img : result["images"])
+        {
+          if (img.is_object() && img.contains("mimeType") && img["mimeType"].is_string() && img.contains("data") &&
+              img["data"].is_string())
+          {
+            api::message_content mc;
+            mc.type = "image_url";
+            mc.image_url =
+              "data:" + img["mimeType"].get<std::string>() + ";base64," + img["data"].get<std::string>();
+            out.images.push_back(std::move(mc));
+          }
+        }
+        result.erase("images");
+      }
+      out.text = result.is_string() ? result.get<std::string>() : result.dump();
+      return out;
+    }
+  } // namespace
+
+  auto agent_task_base::execute_tool(const api::tool_call& tc) -> dripcore::awaitable<tool_execution_result>
   {
     // Route subagent-backed tools to the configured subagent. The tool
     // schema is registered locally (so the model can call it), but
@@ -591,7 +620,7 @@ namespace mistral::agent
       {
         // Malformed arguments are passed through as-is.
       }
-      co_return co_await agent_system::instance().run_subagent(*this, it->second, prompt);
+      co_return tool_execution_result{.text = co_await agent_system::instance().run_subagent(*this, it->second, prompt)};
     }
 
     // exec is the one tool whose progress is worth showing while it runs,
@@ -613,7 +642,7 @@ namespace mistral::agent
       }
       if (auto exec_request = tools::exec_tools::parse_request(tool_args))
       {
-        co_return co_await run_exec_tool(*exec_request);
+        co_return tool_execution_result{.text = co_await run_exec_tool(*exec_request)};
       }
     }
 
@@ -622,11 +651,7 @@ namespace mistral::agent
     // internal compiler error (build_special_member_call ICE).
     api::json request{{"function", {{"name", tc.function.name}, {"arguments", tc.function.arguments}}}};
     auto result = co_await tools_.dispatch(std::move(request));
-    if (result.is_string())
-    {
-      co_return result.get<std::string>();
-    }
-    co_return result.dump();
+    co_return make_tool_result(std::move(result));
   }
 
   auto agent_task_base::run_exec_tool(const tools::exec_request& request) -> dripcore::awaitable<std::string>
@@ -759,10 +784,41 @@ namespace mistral::agent
     return api::json{{"status", status}, {"message", message}};
   }
 
-  auto agent_task_base::execute_and_record_tool(const api::tool_call& tc) -> dripcore::awaitable<std::string>
+  auto agent_task_base::execute_and_record_tool(const api::tool_call& tc) -> dripcore::awaitable<tool_execution_result>
   {
     auto res = co_await execute_tool(tc);
-    chat_.add_tool_result(tc.function.name, tc.id, res);
+
+    // Refuse images for a model known to lack vision: the image is not
+    // attached; the tool result says so instead.
+    if (!res.images.empty())
+    {
+      const auto& agent_cfg = agent_system::instance().get_agent_config(agent_id_);
+      if (agent_system::instance().model_vision_support(agent_cfg.model) == vision_support::unsupported)
+      {
+        res.text += std::format(
+          "\n[{} image(s) from tool '{}' not attached: model '{}' does not support images]",
+          res.images.size(),
+          tc.function.name,
+          model_
+        );
+        res.images.clear();
+      }
+    }
+
+    std::vector<api::message_content> blocks;
+    if (!res.text.empty())
+    {
+      api::message_content text_mc;
+      text_mc.type = "text";
+      text_mc.content = res.text;
+      blocks.push_back(std::move(text_mc));
+    }
+
+    for (const auto& img : res.images) {
+      blocks.push_back(img);
+    }
+
+    chat_.add_tool_result(tc.function.name, tc.id, blocks);
     co_return res;
   }
 

@@ -6,6 +6,7 @@
 #include "agent/agent_task_base.h"
 #include "agent/approval_manager.h"
 #include "agent/approval_prompt.h"
+#include "agent/at_mentions.h"
 #include "agent/compact_command.h"
 #include "agent/conversation.h"
 #include "agent/model_command.h"
@@ -15,6 +16,7 @@
 #include "tools/ask_tools.h"
 
 #include "api/types.h"
+#include "common/image_utils.h"
 #include "common/string_utils.h"
 
 #include <dripcore/channel.h>
@@ -143,7 +145,65 @@ namespace mistral::agent
           continue;
         }
 
-        chat_.add_user_message(*input);
+        // Resolve @path image mentions before adding the user message.
+        auto mentions = parse_at_mentions(*input);
+        if (!mentions.images.empty())
+        {
+          // Refuse rather than send an image to a model known to lack
+          // vision (sending would fail with a 400 anyway).
+          const auto& agent_cfg = agent_system::instance().get_agent_config(agent_id_);
+          if (agent_system::instance().model_vision_support(agent_cfg.model) == vision_support::unsupported)
+          {
+            if (sink_)
+            {
+              sink_->output_error(
+                std::format("model '{}' does not support images; message not sent (switch model with /model)", model_)
+              );
+            }
+            continue;
+          }
+
+          for (const auto& w : mentions.warnings)
+          {
+            if (sink_) {
+              sink_->output_warning(w);
+            }
+          }
+
+          std::vector<api::message_content> blocks;
+          api::message_content text_mc;
+          text_mc.type = "text";
+          text_mc.content = std::move(mentions.text);
+          blocks.push_back(std::move(text_mc));
+
+          for (auto& img : mentions.images)
+          {
+            if (sink_)
+            {
+              const auto mime = utils::mime_type_from_extension(*img.image_ref);
+              std::error_code ec;
+              const auto bytes = std::filesystem::file_size(*img.image_ref, ec);
+              sink_->output_status(std::format(
+                "attached image {} ({}, {:.1f} MB)",
+                *img.image_ref,
+                mime.value_or("image"),
+                ec ? 0.0 : static_cast<double>(bytes) / (1024.0 * 1024.0)
+              ));
+            }
+            blocks.push_back(std::move(img));
+          }
+          chat_.add_user_message(blocks);
+        }
+        else
+        {
+          for (const auto& w : mentions.warnings)
+          {
+            if (sink_) {
+              sink_->output_warning(w);
+            }
+          }
+          chat_.add_user_message(mentions.text);
+        }
 
         // Process message through agent loop
         co_await agent_loop();
@@ -363,7 +423,7 @@ namespace mistral::agent
       }
 
       auto res = co_await execute_and_record_tool(tc);
-      sink_->output_tool_result(res);
+      sink_->output_tool_result(res.text);
       co_return;
     }
 

@@ -33,8 +33,12 @@ namespace mistral::api
     stream_delta parse_stream_delta(const json& j) const final;
 
   protected:
-    // Serialize messages using the provider-specific format.
-    void apply_messages(json& body, const std::vector<message>& messages) const;
+    // Serialize messages using the provider-specific format. Virtual so
+    // providers can post-process the message list (the OpenAI-compatible
+    // provider relocates tool-message image blocks into a synthetic user
+    // message, since OpenAI Chat Completions rejects image_url in
+    // role "tool").
+    virtual void apply_messages(json& body, const std::vector<message>& messages) const;
 
     // Serialize messages and apply the standard sampling parameters.
     // Used by build_chat_request.

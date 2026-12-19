@@ -119,6 +119,12 @@ namespace mistral::agent
     const model_config& get_model_config(const std::string& model_name) const;
     bool has_model_config(const std::string& model_name) const;
 
+    // Vision support of a model entry's currently active model id (see
+    // resolve_model_id). Resolved per call because /model can switch the
+    // active id mid-session. unknown = not configured: callers treat it as
+    // permissive; unsupported = refuse to attach images.
+    vision_support model_vision_support(const std::string& model_name) const;
+
     // Resolve sampling parameters (model defaults + agent overrides)
     api::sampling_params resolve_sampling_params(const agent_config& agent_cfg) const;
 

@@ -62,3 +62,12 @@ export MISTRAL_API_KEY="your_api_key_here"
   makes it run on the Mistral Agents API with the builtin `web_search`
   tool. Use `web_search_premium` instead of `web_search` for the premium
   search backend.
+- Vision: attach an image to a message by mentioning its path with `@`
+  (e.g. `what is wrong here? @shots/error.png`). The `read` tool also
+  returns image files (png, jpeg, webp, gif) as images, and MCP tools that
+  return images (e.g. Playwright screenshots) are shown to the model.
+  Vision support is detected automatically for Mistral vision models
+  (pixtral*, mistral-large*, mistral-medium*, mistral-small*, ministral*);
+  mark other ids explicitly with `"model_capabilities": {"<model-id>": []}`
+  (known non-vision: images are refused) or `"capabilities": ["vision"]`
+  on a models entry (applies to all its ids).

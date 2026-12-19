@@ -48,4 +48,40 @@ namespace mistral::api
       }
     }
   }
+
+  void openai_provider::apply_messages(json& body, const std::vector<message>& messages) const
+  {
+    json messages_arr = json::array();
+    for (const auto& msg : messages)
+    {
+      messages_arr.push_back(serialize_message(msg, true));
+
+      // Tool messages may carry image blocks in memory, but
+      // message_to_json_openai_compatible drops them for role "tool"
+      // (OpenAI rejects image_url there). Relocate them into a synthetic
+      // user message immediately after the tool message, with a text note
+      // left in the tool result so the model can correlate them.
+      if (msg.role == "tool")
+      {
+        std::vector<message_content> images;
+        for (const auto& mc : msg.content)
+        {
+          if (mc.type == "image_url" && mc.image_url)
+            images.push_back(mc);
+        }
+        if (!images.empty())
+        {
+          message note;
+          note.role = "user";
+          message_content text_mc;
+          text_mc.type = "text";
+          text_mc.content = "[image from tool '" + msg.name.value_or("") + "' attached below]";
+          note.content.push_back(std::move(text_mc));
+          note.content.insert(note.content.end(), images.begin(), images.end());
+          messages_arr.push_back(serialize_message(note, true));
+        }
+      }
+    }
+    body["messages"] = messages_arr;
+  }
 } // namespace mistral::api
