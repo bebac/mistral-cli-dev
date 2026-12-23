@@ -34,6 +34,18 @@
       "base_url": "https://api.greenpt.ai",
       "api_version": "v1"
     },
+    "verda": {
+      "provider": "verda",
+      "model_id": [
+        "deepseek-4-1-flash-1214",
+        "glm-5-4"
+      ],
+      "strict_mode": true,
+      "reasoning_effort": "max",
+      "api_key_env": "VERDA_API_KEY",
+      "base_url": "https://inference.verda.com",
+      "api_version": "v1"
+    },
     "google": {
       "provider": "google",
       "model_id": [
