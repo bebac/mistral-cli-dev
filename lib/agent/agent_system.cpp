@@ -1485,7 +1485,7 @@ namespace mistral::agent
     }
     if (!params.temperature)
     {
-      params.temperature = 0.6f;
+      params.temperature = 1.0f;
     }
 
     // Apply agent overrides (if specified)
