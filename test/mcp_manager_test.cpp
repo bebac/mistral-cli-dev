@@ -149,10 +149,14 @@ TEST_CASE("mcp_tool: forwards remote schema verbatim")
   // Verbatim passthrough, including $schema and anyOf unions.
   CHECK(s["function"]["parameters"] == schema);
 
-  // Clone preserves the bridge; strict mode is ignored for MCP tools.
+  // Clone preserves the bridge. This schema (free-form anyOf objects)
+  // cannot be normalized to strict form, so the tool stays non-strict
+  // and the schema is passed through verbatim.
   auto cloned = tool.clone();
+  CHECK(cloned->supports_strict() == false);
   auto s2 = cloned->get_schema("stories-preview", true);
   CHECK(s2["function"]["parameters"] == schema);
+  CHECK(s2["function"].contains("strict") == false);
 }
 
 TEST_CASE("mcp_manager: configure and status without connection")

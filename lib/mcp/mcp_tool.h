@@ -3,9 +3,11 @@
 
 #include "agent/tool_registry.h"
 #include "mcp/mcp_client_interface.h"
+#include "mcp/strict_schema.h"
 
 #include <cstddef>
 #include <format>
+#include <optional>
 #include <string>
 
 namespace mistral::mcp
@@ -130,6 +132,7 @@ namespace mistral::mcp
       : client_(std::move(client)), name_(std::move(name)), description_(std::move(description)),
         input_schema_(std::move(input_schema))
     {
+      strict_schema_ = normalize_strict_schema(input_schema_);
     }
 
     dripcore::awaitable<json> execute(const json& args) override
@@ -140,22 +143,45 @@ namespace mistral::mcp
       // so a server cannot flood the context and base64 screenshots are
       // never truncated into text. Exceptions propagate to
       // tool_registry::dispatch, which converts them to error strings.
-      json result = co_await client_->call_tool(name_, args);
+      //
+      // In strict mode the model must send every property, using null
+      // for unused optional ones; drop those nulls so the server sees
+      // the same arguments as in non-strict mode.
+      json call_args = strip_synthetic_nulls(args, input_schema_);
+      json result = co_await client_->call_tool(name_, call_args);
       result = extract_image_items(std::move(result));
       co_return cap_result_size(std::move(result));
     }
 
-    json get_schema(const std::string& tool_name, bool /*strict*/) override
+    json get_schema(const std::string& tool_name, bool strict) override
     {
-      // Remote schemas are passed through verbatim. Strict mode is
-      // intentionally ignored: MCP schemas cannot satisfy strict-mode
-      // requirements (e.g. every property listed in "required").
+      // In strict mode the remote schema is normalized to strict form
+      // (additionalProperties: false, every property required, optional
+      // properties nullable, oneOf -> anyOf). Schemas that cannot be
+      // normalized are passed through verbatim and stay non-strict;
+      // supports_strict() reports that so the registry can keep the
+      // whole request non-strict.
+      const bool use_strict = strict && strict_schema_.has_value();
       json function = {
         {"name", tool_name},
         {"description", description_},
-        {"parameters", input_schema_.is_object() ? input_schema_ : json::object()}
+        {"parameters",
+         use_strict ? *strict_schema_ : (input_schema_.is_object() ? input_schema_ : json::object())}
       };
+      if (use_strict)
+      {
+        function["strict"] = true;
+      }
       return {{"type", "function"}, {"function", function}};
+    }
+
+    // True when the remote schema can be normalized to strict form.
+    // Providers reject requests that mix strict and non-strict tools, so
+    // a tool that cannot be strict makes the whole request non-strict
+    // (see tool_registry::get_schema).
+    bool supports_strict() const override
+    {
+      return strict_schema_.has_value();
     }
 
     std::shared_ptr<agent::tool_interface> clone() const override
@@ -168,6 +194,7 @@ namespace mistral::mcp
     std::string name_;
     std::string description_;
     json input_schema_;
+    std::optional<json> strict_schema_;
   };
 
 } // namespace mistral::mcp

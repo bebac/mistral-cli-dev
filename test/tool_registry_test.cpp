@@ -467,3 +467,64 @@ TEST_CASE("tool_registry: strict mode is per-registry, not global")
   CHECK(copy.strict_mode() == true);
   CHECK(copy.get_schema() == strict_schema);
 }
+
+TEST_CASE("tool_registry: strict mode is all-or-nothing per request")
+{
+  using namespace mistral::agent;
+
+  // A tool whose schema cannot satisfy strict-mode requirements, like an
+  // MCP tool passing a remote schema through verbatim.
+  class non_strict_tool : public tool_interface
+  {
+  public:
+    dripcore::awaitable<json> execute(const json&) override
+    {
+      co_return json::object();
+    }
+
+    json get_schema(const std::string& tool_name, bool /*strict*/) override
+    {
+      json function = {{"name", tool_name}, {"description", "remote"}, {"parameters", json::object()}};
+      return {{"type", "function"}, {"function", function}};
+    }
+
+    bool supports_strict() const override
+    {
+      return false;
+    }
+
+    std::shared_ptr<tool_interface> clone() const override
+    {
+      return std::make_shared<non_strict_tool>();
+    }
+  };
+
+  test_tool tool_inst;
+
+  tool_registry registry;
+  registry.register_tool(
+    "greet_titled",
+    "Greet someone with a title",
+    &tool_inst,
+    &test_tool::greet_titled,
+    arg("name", "Name to greet"),
+    arg("title", "Optional title", std::string("Mr."))
+  );
+  registry.set_strict_mode(true);
+
+  // Strict mode alone: the local tool gets a strict schema.
+  auto schema = registry.get_schema();
+  REQUIRE(schema.size() == 1);
+  CHECK(schema[0]["function"]["strict"] == true);
+
+  // Adding a tool that cannot be strict disables strict mode for every
+  // tool in the request: providers reject mixed strict/non-strict tools.
+  registry.add_tool("remote", std::make_shared<non_strict_tool>());
+  schema = registry.get_schema();
+  REQUIRE(schema.size() == 2);
+  for (const auto& tool_schema : schema)
+  {
+    CHECK(tool_schema["function"].contains("strict") == false);
+    CHECK(tool_schema["function"]["parameters"].contains("additionalProperties") == false);
+  }
+}

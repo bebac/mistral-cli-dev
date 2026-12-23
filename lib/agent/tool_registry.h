@@ -120,6 +120,16 @@ namespace mistral::agent
     virtual json get_schema(const std::string& tool_name, bool strict = false) = 0;
     virtual std::shared_ptr<tool_interface> clone() const = 0;
 
+    // Whether this tool can produce a strict-mode schema. Tools whose
+    // schemas cannot satisfy strict-mode requirements (e.g. MCP tools
+    // passing remote schemas through verbatim) return false. Strict mode
+    // is all-or-nothing per request: some providers reject a request that
+    // mixes strict and non-strict tools.
+    virtual bool supports_strict() const
+    {
+      return true;
+    }
+
     // Custom approval prompt rendering. Default: nullopt, meaning
     // "fall back to the generic build_approval_prompt()".
     virtual std::optional<std::string> render_approval(const json& args, std::string_view reason) const
@@ -489,10 +499,28 @@ namespace mistral::agent
     // Get tool definitions array for the API request.
     json get_schema() const
     {
+      // Strict mode is all-or-nothing per request: some providers reject
+      // a request that mixes strict and non-strict tools. If any
+      // registered tool cannot produce a strict schema (e.g. an MCP tool
+      // passing a remote schema through verbatim), fall back to
+      // non-strict for every tool.
+      bool strict = strict_mode_;
+      if (strict)
+      {
+        for (const auto& [name, tool] : tools_)
+        {
+          if (!tool->supports_strict())
+          {
+            strict = false;
+            break;
+          }
+        }
+      }
+
       json schema = json::array();
       for (const auto& [name, tool] : tools_)
       {
-        schema.push_back(tool->get_schema(name, strict_mode_));
+        schema.push_back(tool->get_schema(name, strict));
       }
       return schema;
     }
